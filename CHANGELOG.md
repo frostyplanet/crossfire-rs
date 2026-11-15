@@ -15,6 +15,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [3.2.0] - Pending
+
+### Changed
+
+- Remove Arc usage in ChannelShared, speed up `Clone` and dropping (because we already do manual ref counting).
+
+- feature gate for `oneshot`, `select`, `waitgroup`
+
+- select: Use generic to impl RR/Rand/Bias instead of enum.
+
+### Fixed
+
+- select: Refactor select API to fix mpsc/spsc soundness issue (#77):
+  - Wrap Rx with SelectEndpoint to forbid calling Rx::recv() while selecting on the same channel;
+  - Add lifetime to SelectResult to prevent it drop after Select;
+  - Add flag to forbid double calling select() without consuming SelectResult;
+  - `Rx::read_select()` now replaced with `SelectEndpoint::read_result()`.
+
+### Added
+
+- Impl `Pointer` trait for all endpoints (except oneshot::RxOneShot), `AsRef` is replaced with `Pointer::as_ref`.
+
+- WaitGroupGuard impl CloneablePointer
+
+- select: Add MultiplexDyn, impl FlavorSelect for all Flavor.
+
 ## [3.1.25] - 2026-12-31
 
 ### Fixed
@@ -43,11 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - waitgroup: Fix Guard Send signature (issue #75)
 
+
 ## [3.1.22] - 2026-10-24
 
 ### Fixed
 
--  Fix item leaks when send futures dropped before being polled (issue #72 by Chepelau) (backported to 2.1.12)
+- Fix item leaks when send futures dropped before being polled (issue #72 by Chepelau) (backported to 2.1.12)
 
 ## [3.1.21] - 2026-10-18
 
