@@ -384,7 +384,7 @@ where
 unsafe impl<F, FR, R> Send for SendTimeoutFuture<'_, F, FR, R>
 where
     F: Flavor,
-    FR: Future<Output = R>,
+    FR: Future<Output = R> + Send,
     F::Item: Send,
 {
 }
@@ -535,7 +535,7 @@ pub trait AsyncTxTrait<T>: fmt::Debug + fmt::Display {
         &self, item: T, fut: FR,
     ) -> impl Future<Output = Result<(), SendTimeoutError<T>>> + Send
     where
-        FR: Future<Output = R>,
+        FR: Future<Output = R> + Send,
         T: Send + 'static + Unpin;
 }
 
@@ -570,7 +570,7 @@ impl<F: Flavor> AsyncTxTrait<F::Item> for AsyncTx<F> {
         &self, item: F::Item, fut: FR,
     ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>> + Send
     where
-        FR: Future<Output = R>,
+        FR: Future<Output = R> + Send,
         F::Item: Send + 'static + Unpin,
     {
         AsyncTx::send_with_timer(self, item, fut)
@@ -652,7 +652,7 @@ impl<F: Flavor> AsyncTxTrait<F::Item> for &AsyncTx<F> {
         &self, item: F::Item, fut: FR,
     ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>> + Send
     where
-        FR: Future<Output = R>,
+        FR: Future<Output = R> + Send,
         F::Item: Send + 'static + Unpin,
     {
         AsyncTx::send_with_timer(self, item, fut)
@@ -833,7 +833,7 @@ impl<F: Flavor + FlavorMP> AsyncTxTrait<F::Item> for MAsyncTx<F> {
         &self, item: F::Item, fut: FR,
     ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>> + Send
     where
-        FR: Future<Output = R>,
+        FR: Future<Output = R> + Send,
         F::Item: Send + 'static + Unpin,
     {
         self.0.send_with_timer::<FR, R>(item, fut)
@@ -915,7 +915,7 @@ impl<F: Flavor + FlavorMP> AsyncTxTrait<F::Item> for &MAsyncTx<F> {
         &self, item: F::Item, fut: FR,
     ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>> + Send
     where
-        FR: Future<Output = R>,
+        FR: Future<Output = R> + Send,
         F::Item: Send + 'static + Unpin,
     {
         self.0.send_with_timer::<FR, R>(item, fut)
