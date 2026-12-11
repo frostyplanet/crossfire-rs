@@ -533,9 +533,9 @@ pub trait AsyncTxTrait<T>: fmt::Debug + fmt::Display {
     ///   We add generic `R` just in order to support smol::Timer
     fn send_with_timer<FR, R>(
         &self, item: T, fut: FR,
-    ) -> impl Future<Output = Result<(), SendTimeoutError<T>>> + Send
+    ) -> impl Future<Output = Result<(), SendTimeoutError<T>>>
     where
-        FR: Future<Output = R> + Send,
+        FR: Future<Output = R>,
         T: Send + 'static + Unpin;
 }
 
@@ -568,9 +568,9 @@ impl<F: Flavor> AsyncTxTrait<F::Item> for AsyncTx<F> {
     #[inline(always)]
     fn send_with_timer<FR, R>(
         &self, item: F::Item, fut: FR,
-    ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>> + Send
+    ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>>
     where
-        FR: Future<Output = R> + Send,
+        FR: Future<Output = R>,
         F::Item: Send + 'static + Unpin,
     {
         AsyncTx::send_with_timer(self, item, fut)
@@ -650,9 +650,9 @@ impl<F: Flavor> AsyncTxTrait<F::Item> for &AsyncTx<F> {
     #[inline(always)]
     fn send_with_timer<FR, R>(
         &self, item: F::Item, fut: FR,
-    ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>> + Send
+    ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>>
     where
-        FR: Future<Output = R> + Send,
+        FR: Future<Output = R>,
         F::Item: Send + 'static + Unpin,
     {
         AsyncTx::send_with_timer(self, item, fut)
@@ -831,9 +831,9 @@ impl<F: Flavor + FlavorMP> AsyncTxTrait<F::Item> for MAsyncTx<F> {
     #[inline(always)]
     fn send_with_timer<FR, R>(
         &self, item: F::Item, fut: FR,
-    ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>> + Send
+    ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>>
     where
-        FR: Future<Output = R> + Send,
+        FR: Future<Output = R>,
         F::Item: Send + 'static + Unpin,
     {
         self.0.send_with_timer::<FR, R>(item, fut)
@@ -913,9 +913,9 @@ impl<F: Flavor + FlavorMP> AsyncTxTrait<F::Item> for &MAsyncTx<F> {
     #[inline(always)]
     fn send_with_timer<FR, R>(
         &self, item: F::Item, fut: FR,
-    ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>> + Send
+    ) -> impl Future<Output = Result<(), SendTimeoutError<F::Item>>>
     where
-        FR: Future<Output = R> + Send,
+        FR: Future<Output = R>,
         F::Item: Send + 'static + Unpin,
     {
         self.0.send_with_timer::<FR, R>(item, fut)
