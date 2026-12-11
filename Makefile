@@ -113,7 +113,7 @@ test_log_smol_release:
 
 .PHONY: test_compio
 test_compio:
-	@${RUN_TEST_CASE}; FEATURE_FLAG="-F compio"; _run_test_case
+	@${RUN_TEST_CASE}; FEATURE_FLAG="-F compio,time"; _run_test_case
 
 # test with ringfile for deadlog
 .PHONY: test_log_compio
