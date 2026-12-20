@@ -271,11 +271,22 @@ impl<T> ArrayQueueSpsc<T> {
         (slot, ((tail_cached as u64) << 32) | (new_head as u64))
     }
 
+    /// `start_read()` does not move the head, so a token may refer to a slot that was already
+    /// read (e.g. `try_select()` called twice, or `try_recv()` between `try_select()` and
+    /// `read_select()`). Re-check that the token is still the head of the queue before reading.
     #[inline(always)]
     pub fn read(&self, token: Token) -> T {
-        let slot: &Slot<T> = unsafe { &*token.pos.cast::<Slot<T>>() };
+        let (head, tail_cached) =
+            self._start_read::<true>(false).expect(crate::flavor::STALE_SELECT_RESULT);
+        let (slot, packed_recv) = self._read(head, tail_cached);
+        assert!(
+            core::ptr::eq(slot as *const Slot<T> as *const u8, token.pos)
+                && packed_recv as u32 == token.stamp as u32,
+            "{}",
+            crate::flavor::STALE_SELECT_RESULT
+        );
         let msg = unsafe { slot.value.get().read().assume_init() };
-        self.recv.store(token.stamp as u64, Ordering::SeqCst);
+        self.recv.store(packed_recv, Ordering::SeqCst);
         msg
     }
 

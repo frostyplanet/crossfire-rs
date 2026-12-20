@@ -31,6 +31,9 @@
 // - `SelectResult` is returned to the user and contains a pointer of receiver to the slot.
 // - If the user incorrectly uses a `SelectResult` from one channel on a different receiver,
 //   this pointer address is checked, causing a panic to ensure safety.
+// - For single-consumer flavors `try_select` only peeks at the head slot, so a `SelectResult` may
+//   become stale (selected twice, or the message taken by `try_recv`). `read_with_token` of those
+//   flavors re-checks the head and panics on a stale token instead of reading the slot twice.
 
 use super::SelectMode;
 use crate::flavor::{ChannelSharedSelect, Token};

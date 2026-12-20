@@ -233,7 +233,8 @@ impl<F: Flavor> Rx<F> {
     /// This method use with [select](crate::select::Select::select), guarantee non-blocking
     /// # Panics
     ///
-    /// Panics if SelectResult from other receiver is passed.
+    /// Panics if SelectResult from other receiver is passed, or if the SelectResult is stale
+    /// (its message was already received, e.g. by an earlier `read_select()` or `try_recv()`).
     #[inline(always)]
     pub fn read_select(&self, result: SelectResult) -> Result<F::Item, RecvError>
     where

@@ -383,9 +383,16 @@ impl<T> FlavorSelect for OneSpsc<T> {
         }
     }
 
+    /// `try_select()` does not move the head, so the token may be stale. Re-check it.
     #[inline(always)]
     fn read_with_token(&self, token: Token) -> T {
-        let slot: &Slot<T> = unsafe { &*token.pos.cast::<Slot<T>>() };
-        self._read(slot, token.stamp as u32)
+        let tail = self.start_read(Acquire).expect(super::STALE_SELECT_RESULT);
+        let slot = &self.slots[(tail & 0x1) as usize];
+        assert!(
+            ptr::eq(slot as *const Slot<T> as *const u8, token.pos) && tail == token.stamp as u32,
+            "{}",
+            super::STALE_SELECT_RESULT
+        );
+        self._read(slot, tail)
     }
 }

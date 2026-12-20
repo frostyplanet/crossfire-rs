@@ -1632,3 +1632,49 @@ fn test_multiplex_dyn_remove_early(setup_log: ()) {
     }
     assert_eq!(rx1_count, 20);
 }
+
+// Issue #77: a stale SelectResult must make read_select() panic, not read the slot twice.
+#[logfn]
+#[rstest]
+#[case(1)]
+#[case(4)]
+#[should_panic(expected = "SelectResult is stale")]
+fn test_select_stale_result_mpsc(setup_log: (), #[case] size: usize) {
+    let (tx, rx) = mpsc::bounded_blocking::<String>(size);
+    tx.try_send(String::from("payload")).unwrap();
+    let mut sel = Select::new();
+    sel.add(&rx);
+    let a = sel.try_select().unwrap();
+    let b = sel.try_select().unwrap();
+    assert_eq!(rx.read_select(a).unwrap(), "payload");
+    let _ = rx.read_select(b);
+}
+
+#[logfn]
+#[rstest]
+#[case(1)]
+#[case(4)]
+#[should_panic(expected = "SelectResult is stale")]
+fn test_select_stale_result_spsc(setup_log: (), #[case] size: usize) {
+    let (tx, rx) = spsc::bounded_blocking::<String>(size);
+    tx.try_send(String::from("payload")).unwrap();
+    let mut sel = Select::new();
+    sel.add(&rx);
+    let a = sel.try_select().unwrap();
+    let b = sel.try_select().unwrap();
+    assert_eq!(rx.read_select(a).unwrap(), "payload");
+    let _ = rx.read_select(b);
+}
+
+#[logfn]
+#[rstest]
+#[should_panic(expected = "SelectResult is stale")]
+fn test_select_stale_result_after_try_recv(setup_log: ()) {
+    let (tx, rx) = mpsc::bounded_blocking::<String>(4);
+    tx.try_send(String::from("payload")).unwrap();
+    let mut sel = Select::new();
+    sel.add(&rx);
+    let a = sel.try_select().unwrap();
+    assert_eq!(rx.try_recv().unwrap(), "payload");
+    let _ = rx.read_select(a);
+}

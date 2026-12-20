@@ -40,6 +40,10 @@ impl Default for Token {
     }
 }
 
+/// Panic message of `read_select()` when the `SelectResult` no longer matches the channel state.
+pub(crate) const STALE_SELECT_RESULT: &str =
+    "SelectResult is stale: its message was already received (call read_select() once per select)";
+
 #[allow(private_bounds)]
 pub(crate) trait ChannelSharedSelect: Send {
     /// If final_check is true, should check channel closing, should use SeqCst ordering
