@@ -193,7 +193,13 @@ impl<'a> Select<'a> {
 
     /// Attempts to select a message from any of the registered receivers without blocking.
     ///
-    /// Returns:
+    /// # Safety
+    ///
+    /// Do not try_select/select twice without consume the SelectResult with read_select,
+    /// otherwise will double read.
+    /// ( This interface might change in the future).
+    ///
+    /// # Return Value
     /// - `Ok(SelectResult)` if a message or close event is immediately available from any channel.
     ///    - NOTE: If a closed channel not removed from the registration, it will trigger an Ok
     ///      result immediately on the next select.
@@ -260,6 +266,12 @@ impl<'a> Select<'a> {
     /// Blocking current thread and wait for message from multiple receivers or close event
     ///
     /// See [crate::select] document for usage
+    ///
+    /// # Safety
+    ///
+    /// Do not try_select/select twice without consume the SelectResult with read_select,
+    /// otherwise will double read.
+    /// ( This interface might change in the future).
     ///
     /// # Return conditions:
     ///
