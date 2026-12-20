@@ -106,14 +106,14 @@ impl<T> FlavorSelect for Array<T> {
     flavor_select_dispatch!(wrap_array);
 }
 
-impl<T> FlavorBounded for Array<T> {
+impl<T: Send> FlavorBounded for Array<T> {
     #[inline(always)]
     fn new_with_bound(size: usize) -> Self {
         Self::new(size)
     }
 }
 
-impl<T: 'static> Flavor for Array<T> {
+impl<T: 'static + Send> Flavor for Array<T> {
     type Send = RegistryMulti;
     type Recv = RegistryMulti;
 }
@@ -184,14 +184,14 @@ where
 #[inline]
 pub fn unbounded_async<T>() -> (MTx<List<T>>, MAsyncRx<List<T>>)
 where
-    T: 'static,
+    T: 'static + Send,
 {
     unbounded_new()
 }
 
 fn bounded_new<T, S, R>(size: usize) -> (S, R)
 where
-    T: 'static,
+    T: 'static + Send,
     S: SenderType<Flavor = Array<T>> + Clone,
     R: ReceiverType<Flavor = Array<T>> + Clone,
 {
@@ -214,7 +214,7 @@ where
 #[inline]
 pub fn bounded_blocking<T>(size: usize) -> (MTx<Array<T>>, MRx<Array<T>>)
 where
-    T: 'static,
+    T: 'static + Send,
 {
     bounded_new(size)
 }
@@ -225,7 +225,7 @@ where
 #[inline]
 pub fn bounded_async<T>(size: usize) -> (MAsyncTx<Array<T>>, MAsyncRx<Array<T>>)
 where
-    T: 'static,
+    T: 'static + Send,
 {
     bounded_new(size)
 }
@@ -236,7 +236,7 @@ where
 #[inline]
 pub fn bounded_blocking_async<T>(size: usize) -> (MTx<Array<T>>, MAsyncRx<Array<T>>)
 where
-    T: 'static,
+    T: 'static + Send,
 {
     bounded_new(size)
 }
@@ -247,7 +247,7 @@ where
 #[inline]
 pub fn bounded_async_blocking<T>(size: usize) -> (MAsyncTx<Array<T>>, MRx<Array<T>>)
 where
-    T: 'static,
+    T: 'static + Send,
 {
     bounded_new(size)
 }

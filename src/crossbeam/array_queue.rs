@@ -97,8 +97,8 @@ pub struct ArrayQueue<T> {
     one_lap: usize,
 }
 
-unsafe impl<T> Sync for ArrayQueue<T> {}
-unsafe impl<T> Send for ArrayQueue<T> {}
+unsafe impl<T: Send> Sync for ArrayQueue<T> {}
+unsafe impl<T: Send> Send for ArrayQueue<T> {}
 
 impl<T> UnwindSafe for ArrayQueue<T> {}
 impl<T> RefUnwindSafe for ArrayQueue<T> {}
