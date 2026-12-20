@@ -48,6 +48,7 @@ use smallvec::SmallVec;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
 use std::ops::Add;
 use std::sync::{atomic::Ordering, Arc};
 use std::thread;
@@ -209,7 +210,7 @@ impl<'a> Select<'a> {
     ///      result immediately on the next select.
     /// - `Err(TryRecvError::Empty)` if no messages are ready, but at least one channel is still connected.
     /// - `Err(TryRecvError::Disconnected)` if all registered channels are removed from select.
-    pub fn try_select(&mut self) -> Result<SelectResult, TryRecvError> {
+    pub fn try_select(&mut self) -> Result<SelectResult<'a>, TryRecvError> {
         if !self.handlers.is_empty() {
             let idx = self._try_select_begin();
             if let Some(res) = self._try_select(idx, true) {
@@ -222,7 +223,7 @@ impl<'a> Select<'a> {
     }
 
     #[inline(always)]
-    fn _try_select(&mut self, mut idx: usize, final_check: bool) -> Option<SelectResult> {
+    fn _try_select(&mut self, mut idx: usize, final_check: bool) -> Option<SelectResult<'a>> {
         let len = self.handlers.len();
         debug_assert!(len > 0);
         for _ in 0..len {
@@ -283,7 +284,7 @@ impl<'a> Select<'a> {
     /// - For closed channel, you have to remove the receiver from select, otherwise the select
     ///   will already return immediately.
     /// - If there's no handler left in it, will return RecvError
-    pub fn select(&mut self) -> Result<SelectResult, RecvError> {
+    pub fn select(&mut self) -> Result<SelectResult<'a>, RecvError> {
         match self._select_blocking(None) {
             Ok(res) => Ok(res),
             Err(true) => Err(RecvError),
@@ -302,7 +303,9 @@ impl<'a> Select<'a> {
     ///   will already return immediately.
     /// - For Timeout returns RecvTimeoutError::Timeout;
     /// - If there's no handler left in it, will return RecvTimeoutError::Disconnected.
-    pub fn select_timeout(&mut self, timeout: Duration) -> Result<SelectResult, RecvTimeoutError> {
+    pub fn select_timeout(
+        &mut self, timeout: Duration,
+    ) -> Result<SelectResult<'a>, RecvTimeoutError> {
         let deadline = Instant::now().add(timeout);
         match self._select_blocking(Some(deadline)) {
             Ok(res) => Ok(res),
@@ -312,7 +315,7 @@ impl<'a> Select<'a> {
     }
 
     #[inline(always)]
-    fn _select_blocking(&mut self, deadline: Option<Instant>) -> Result<SelectResult, bool> {
+    fn _select_blocking(&mut self, deadline: Option<Instant>) -> Result<SelectResult<'a>, bool> {
         // Initial non-blocking check, respecting SelectMode
         if self.handlers.is_empty() {
             return Err(true); // All handlers are disconnected or removed
@@ -393,9 +396,9 @@ struct RecvHandle<'a> {
 
 impl<'a> RecvHandle<'a> {
     #[inline(always)]
-    fn try_select(&self, final_check: bool) -> Result<SelectResult, ()> {
+    fn try_select(&self, final_check: bool) -> Result<SelectResult<'a>, ()> {
         if let Some(token) = self.shared.try_select(final_check) {
-            return Ok(SelectResult { channel: self.channel, token });
+            return Ok(SelectResult { channel: self.channel, token, _phan: PhantomData });
         }
         Err(())
     }
@@ -414,19 +417,35 @@ impl<'a> RecvHandle<'a> {
 /// **Safety**: If `SelectResult` dropped without processed, will result in message leak/hang.
 ///
 /// See the example of select interface.
-pub struct SelectResult {
+///
+/// The lifetime `'a` is the borrow of the receivers added to [Select], so a `SelectResult` cannot
+/// outlive (or be used after moving) the receiver it was selected from:
+///
+/// ```compile_fail,E0505
+/// use crossfire::{mpmc, select::Select};
+/// let (tx, rx) = mpmc::bounded_blocking::<i32>(1);
+/// tx.send(1).unwrap();
+/// let mut select = Select::new();
+/// select.add(&rx);
+/// let res = select.try_select().unwrap();
+/// drop(select);
+/// drop(rx); // error: `rx` is still borrowed by `res`
+/// drop(res);
+/// ```
+pub struct SelectResult<'a> {
     // for validation
     pub(crate) channel: *const u8,
     pub(crate) token: Token,
+    _phan: PhantomData<&'a ()>,
 }
 
-impl fmt::Debug for SelectResult {
+impl fmt::Debug for SelectResult<'_> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "SelectResult(from {:p})", self.channel)
     }
 }
 
-impl SelectResult {
+impl SelectResult<'_> {
     /// Check if the result is for specified receiver
     #[inline]
     pub fn is_from<R: ReceiverType>(&self, rx: &R) -> bool {
@@ -434,7 +453,7 @@ impl SelectResult {
     }
 }
 
-impl<R: ReceiverType> PartialEq<R> for SelectResult {
+impl<R: ReceiverType> PartialEq<R> for SelectResult<'_> {
     /// Short cut for [SelectResult::is_from()]
     #[inline]
     fn eq(&self, other: &R) -> bool {

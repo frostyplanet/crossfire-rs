@@ -236,7 +236,7 @@ impl<F: Flavor> AsyncRx<F> {
     /// Panics if SelectResult from other receiver is passed, or if the SelectResult is stale
     /// (its message was already received, e.g. by an earlier `read_select()` or `try_recv()`).
     #[inline(always)]
-    pub fn read_select(&self, result: SelectResult) -> Result<F::Item, RecvError>
+    pub fn read_select(&self, result: SelectResult<'_>) -> Result<F::Item, RecvError>
     where
         F: FlavorSelect,
     {
