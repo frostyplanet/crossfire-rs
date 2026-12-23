@@ -275,33 +275,37 @@ impl<T> ArrayQueueMpsc<T> {
             }
             core::hint::spin_loop();
         }
-        // Update head
-        let new_head = if index + 1 < self.buffer.len() {
+        (slot, ((tail_cached as u64) << 32) | (self._next_head(head) as u64))
+    }
+
+    #[inline(always)]
+    fn _next_head(&self, head: u32) -> u32 {
+        let index = (head & (self.one_lap - 1)) as usize;
+        if index + 1 < self.buffer.len() {
+            // Same lap, incremented index.
             head + 1
         } else {
+            // One lap forward, index wraps around to zero.
             let lap = head & !(self.one_lap - 1);
             lap.wrapping_add(self.one_lap)
-        };
-        (slot, ((tail_cached as u64) << 32) | (new_head as u64))
+        }
     }
 
     /// `start_read()` does not move the head, so a token may refer to a slot that was already
     /// read (e.g. `try_select()` called twice, or `try_recv()` between `try_select()` and
-    /// `read_select()`). Re-check that the token is still the head of the queue before reading.
+    /// `read_select()`). Check that the head did not move, which is one load of our own counter.
     #[inline(always)]
     pub fn read(&self, token: Token) -> T {
-        let (head, tail_cached) =
-            self._start_read::<true>(false).expect(crate::flavor::STALE_SELECT_RESULT);
-        let (slot, packed_recv) = self._read(head, tail_cached);
+        let head = self.recv.load(Ordering::Relaxed) as u32;
         assert!(
-            core::ptr::eq(slot as *const Slot<T> as *const u8, token.pos)
-                && packed_recv as u32 == token.stamp as u32,
+            self._next_head(head) == token.stamp as u32,
             "{}",
             crate::flavor::STALE_SELECT_RESULT
         );
+        let slot: &Slot<T> = unsafe { &*token.pos.cast::<Slot<T>>() };
         let msg = unsafe { slot.value.get().read().assume_init() };
         // Do not update stamp
-        self.recv.store(packed_recv, Ordering::SeqCst);
+        self.recv.store(token.stamp as u64, Ordering::SeqCst);
         msg
     }
 
