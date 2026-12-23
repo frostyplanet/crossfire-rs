@@ -1678,3 +1678,15 @@ fn test_select_stale_result_after_try_recv(setup_log: ()) {
     assert_eq!(rx.try_recv().unwrap(), "payload");
     let _ = rx.read_select(a);
 }
+
+// Issue #77: a SelectResult must be passed to read_select().
+#[logfn]
+#[rstest]
+#[should_panic(expected = "is dropped without read_select()")]
+fn test_select_result_dropped(setup_log: ()) {
+    let (tx, rx) = mpsc::bounded_blocking::<usize>(4);
+    tx.try_send(1).unwrap();
+    let mut sel = Select::new();
+    sel.add(&rx);
+    drop(sel.try_select().unwrap());
+}

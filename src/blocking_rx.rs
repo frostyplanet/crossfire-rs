@@ -244,7 +244,7 @@ impl<F: Flavor> Rx<F> {
             self as *const Self as *const u8, result.channel,
             "invalid use select with another channel"
         );
-        self.as_ref().read_with_token(result.token)
+        self.as_ref().read_with_token(result.into_token())
     }
 
     #[inline(always)]
