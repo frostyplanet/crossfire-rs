@@ -54,8 +54,8 @@ use std::time::{Duration, Instant};
 ///
 /// - The user add receivers for subscription.
 /// - call [Select::select] or [Select::select_timeout] and get [SelectResult]
-/// - Use [read_select](crate::Rx::read_select) to handle [SelectResult]. (**Safety**: If `SelectResult`
-///   dropped without processed, will result in message leak/hang.)
+/// - Use [read_select](crate::Rx::read_select) to handle [SelectResult]. (A `SelectResult` that is
+///   dropped without `read_select()` panics, because its message would be lost.)
 /// - Although the `Select` object has a lifecycle and should live inside a function scope, it can be reused in a loop.
 /// - On drop it will automatically cancel all registration.
 ///
@@ -410,13 +410,16 @@ impl<'a> RecvHandle<'a> {
 
 /// The result from [Select::select], use for calling `read_select()` on the receiver type, may contains event to receive or disconnected event
 ///
-/// **Safety**: If `SelectResult` dropped without processed, will result in message leak/hang.
+/// # Panics
+///
+/// Dropping a `SelectResult` without passing it to `read_select()` panics, because the message (or
+/// the close event) would be lost.
 ///
 /// See the example of select interface.
 pub struct SelectResult {
     // for validation
     pub(crate) channel: *const u8,
-    pub(crate) token: Token,
+    token: Token,
 }
 
 impl fmt::Debug for SelectResult {
@@ -425,7 +428,24 @@ impl fmt::Debug for SelectResult {
     }
 }
 
+impl Drop for SelectResult {
+    #[inline]
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            panic!("{:?} is dropped without read_select()", self);
+        }
+    }
+}
+
 impl SelectResult {
+    /// Take the token without running the drop check.
+    #[inline(always)]
+    pub(crate) fn into_token(self) -> Token {
+        let token = self.token.clone();
+        std::mem::forget(self);
+        token
+    }
+
     /// Check if the result is for specified receiver
     #[inline]
     pub fn is_from<R: ReceiverType>(&self, rx: &R) -> bool {

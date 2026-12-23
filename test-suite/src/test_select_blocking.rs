@@ -1189,3 +1189,14 @@ fn test_multiplex_weighted_skip_empty(setup_log: ()) {
     // 3. Recv. tx2 is current (left=1).
     assert_eq!(mp.recv().unwrap(), 3);
 }
+
+#[logfn]
+#[rstest]
+#[should_panic(expected = "is dropped without read_select()")]
+fn test_select_result_dropped(setup_log: ()) {
+    let (tx, rx) = mpsc::bounded_blocking::<usize>(4);
+    tx.try_send(1).unwrap();
+    let mut sel = Select::new();
+    sel.add(&rx);
+    drop(sel.try_select().unwrap());
+}

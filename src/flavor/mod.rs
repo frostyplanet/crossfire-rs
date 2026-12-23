@@ -21,6 +21,7 @@ mod one_spmc;
 pub use one_spmc::OneSpsc;
 
 /// Essential struct for select and read interface
+#[derive(Clone)]
 pub(crate) struct Token {
     pub(crate) pos: *const u8,
     pub(crate) stamp: usize,
