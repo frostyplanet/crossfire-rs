@@ -1,7 +1,7 @@
 use criterion::*;
 use crossfire::{
     mpsc::Array,
-    select::{Multiplex, Mux, Select, SelectMode},
+    select::{Biased, Multiplex, Mux, Rand, Select, SelectMode, RR},
     *,
 };
 use std::thread;
@@ -60,31 +60,30 @@ where
         .collect()
 }
 
-fn run_select(mode: SelectMode, total_msgs: usize) {
+fn run_select<M: SelectMode>(total_msgs: usize) {
+    let select = Select::new_with(M::new());
     let mut receivers = Vec::with_capacity(NUM_CHANNELS);
     let mut senders = Vec::with_capacity(NUM_CHANNELS);
-    for _ in 0..NUM_CHANNELS {
-        let (tx, rx) = mpsc::bounded_blocking::<usize>(BOUND);
-        receivers.push(rx);
-        senders.push(tx);
-    }
-    let mut select = Select::new_with(mode);
-    for rx in &receivers {
-        select.add(rx);
+    {
+        for _ in 0..NUM_CHANNELS {
+            let (tx, rx) = mpsc::bounded_blocking::<usize>(BOUND);
+            senders.push(tx);
+            receivers.push(select.add(rx));
+        }
     }
     let handles = spawn_senders(senders, total_msgs);
     let mut recv_counter = 0;
     while recv_counter < total_msgs {
         match select.select() {
             Ok(res) => {
-                for rx in &receivers {
-                    if res == *rx {
-                        match rx.read_select(res) {
+                for i in 0..receivers.len() {
+                    if res == &receivers[i] {
+                        match receivers[i].read_result(res) {
                             Ok(_) => {
                                 recv_counter += 1;
                             }
                             Err(RecvError) => {
-                                select.remove(rx);
+                                receivers.remove(i);
                             }
                         }
                         break;
@@ -95,6 +94,8 @@ fn run_select(mode: SelectMode, total_msgs: usize) {
         }
     }
     assert_eq!(total_msgs, recv_counter);
+    drop(receivers);
+    drop(select);
     for h in handles {
         h.join().unwrap();
     }
@@ -130,9 +131,9 @@ fn bench_select(c: &mut Criterion) {
     group.measurement_time(Duration::from_secs(20));
     group.throughput(Throughput::Elements(ONE_MILLION as u64));
 
-    group.bench_function("select_rr", |b| b.iter(|| run_select(SelectMode::RR, ONE_MILLION)));
-    group.bench_function("select_rand", |b| b.iter(|| run_select(SelectMode::Rand, ONE_MILLION)));
-    group.bench_function("select_bias", |b| b.iter(|| run_select(SelectMode::Bias, ONE_MILLION)));
+    group.bench_function("select_rr", |b| b.iter(|| run_select::<RR>(ONE_MILLION)));
+    group.bench_function("select_rand", |b| b.iter(|| run_select::<Rand>(ONE_MILLION)));
+    group.bench_function("select_bias", |b| b.iter(|| run_select::<Biased>(ONE_MILLION)));
 
     group.finish();
 }

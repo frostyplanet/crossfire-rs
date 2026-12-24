@@ -1,7 +1,7 @@
 use crate::*;
 use captains_log::logfn;
 use crossfire::flavor::Queue;
-use crossfire::select::{Multiplex, MultiplexDyn, Mux, Select};
+use crossfire::select::{Biased, Multiplex, MultiplexDyn, Mux, Rand, Select, SelectMode, RR};
 use crossfire::*;
 use rstest::*;
 use std::collections::BTreeSet;
@@ -18,88 +18,153 @@ fn setup_log() {
 
 #[logfn]
 #[rstest]
-fn test_select_basic(setup_log: ()) {
+#[case(RR::new())]
+#[case(Biased::new())]
+#[case(Rand::new())]
+fn test_select_basic<M: SelectMode>(setup_log: (), #[case] mode: M) {
     let (tx1, rx1) = mpmc::bounded_blocking::<i32>(10);
     let (tx2, rx2) = mpsc::bounded_blocking::<i32>(10);
 
     tx1.send(100).expect("send");
     tx2.send(200).expect("send");
-    let mut select = Select::new();
-    select.add(&rx1);
-    select.add(&rx2);
+    let select = Select::new_bised();
+    let rx1 = select.add(rx1);
+    let rx2 = select.add(rx2);
     let mut results = Vec::new();
     // Select twice
     for _ in 0..2 {
         let res = select.select().unwrap();
         if res == rx1 {
-            results.push(rx1.read_select(res).unwrap());
+            results.push(rx1.read_result(res).unwrap());
         } else if res == rx2 {
-            results.push(rx2.read_select(res).unwrap());
+            results.push(rx2.read_result(res).unwrap());
         } else {
-            panic!("Unexpected token");
+            panic!("Unexpected res");
         }
     }
     results.sort();
     assert_eq!(results, vec![100, 200]);
+    // drop will remove subscription
+    drop(rx1);
+    let rx2: Rx<_> = rx2.into();
+    assert!(select.select().is_err());
+    assert!(tx1.is_disconnected());
+    tx2.send(300).expect("send");
+    assert!(!tx2.is_disconnected());
+    assert_eq!(rx2.try_recv().unwrap(), 300);
+    drop(rx2);
+    assert!(tx2.is_disconnected());
 }
 
 #[logfn]
 #[rstest]
-fn test_select_basic_timeout(setup_log: ()) {
+#[should_panic(expected = "cannot select again if previous SelectResult is not consumed")]
+fn test_select_double_select_without_consume_result(setup_log: ()) {
+    let (tx1, rx1) = mpmc::bounded_blocking::<i32>(10);
+    let select = Select::new();
+    tx1.send(100).expect("send");
+    let _rx1 = select.add(rx1);
+    let _res1 = select.try_select().unwrap();
+    let _res2 = select.try_select().unwrap();
+}
+
+#[logfn]
+#[rstest]
+#[should_panic(expected = "Should not drop channel before existing SelectResult is consumed")]
+fn test_select_remove_endpoint_before_consume_result(setup_log: ()) {
+    let (tx1, rx1) = mpmc::bounded_blocking::<i32>(10);
+    let select = Select::new();
+    tx1.send(100).expect("send");
+    let _rx1 = select.add(rx1);
+    let _res1 = select.try_select().unwrap();
+    drop(_rx1);
+}
+
+#[logfn]
+#[rstest]
+#[case(RR::new())]
+#[case(Biased::new())]
+#[case(Rand::new())]
+fn test_select_basic_timeout<M: SelectMode>(setup_log: (), #[case] mode: M) {
     let (_tx1, rx1) = mpmc::bounded_blocking::<i32>(10);
-    let (_tx2, rx2) = mpmc::bounded_blocking::<i32>(10);
-    let (_tx3, rx3) = mpmc::bounded_blocking::<i32>(10);
-    let mut select = Select::new();
-    select.add(&rx1);
-    select.add(&rx2);
-    select.add(&rx3);
+    let (_tx2, rx2) = mpmc::bounded_blocking::<u64>(10);
+    let (_tx3, rx3) = mpmc::bounded_blocking::<usize>(10);
+    let select = Select::new();
+    let _rx1 = select.add(rx1);
+    let _rx2 = select.add(rx2);
+    let _rx3 = select.add(rx3);
     let start = std::time::Instant::now();
     let res = select.select_timeout(Duration::from_millis(100));
     let elapsed = start.elapsed();
-    assert!(res.is_err());
+    assert_eq!(res.unwrap_err(), RecvTimeoutError::Timeout);
     assert!(elapsed >= Duration::from_millis(100));
+    #[cfg(not(miri))]
+    {
+        _tx1.send(100).expect("send");
+        let res = select.select_timeout(Duration::from_secs(10)).unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(10));
+        assert_eq!(res, _rx1);
+        assert_eq!(_rx1.read_result(res).unwrap(), 100);
+    }
+    drop(_tx1);
+    let res = select.select_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(res, _rx1);
+    assert!(_rx1.read_result(res).is_err());
+    drop(_rx1);
+    drop(_rx2);
+    drop(_rx3);
+    assert_eq!(
+        select.select_timeout(Duration::from_secs(10)).unwrap_err(),
+        RecvTimeoutError::Disconnected
+    );
 }
 
 #[logfn]
 #[rstest]
-fn test_select_basic_disconnect_before_park(setup_log: ()) {
+#[case(RR::new())]
+#[case(Biased::new())]
+fn test_select_basic_disconnect_before_park<M: SelectMode>(setup_log: (), #[case] mode: M) {
     let (_tx1, rx1) = mpmc::bounded_blocking::<i32>(10);
     let (_tx2, rx2) = mpmc::bounded_blocking::<i32>(10);
     let (_tx3, rx3) = mpmc::bounded_blocking::<i32>(10);
     let (_tx4, rx4) = mpmc::bounded_blocking::<i32>(10);
-    let mut select = Select::new();
-    select.add(&rx1);
-    select.add(&rx2);
-    select.add(&rx3);
-    select.add(&rx4);
+    let select = Select::new();
+    let _rx1 = select.add(rx1);
+    let rx2 = select.add(rx2);
+    let rx3 = select.add(rx3);
+    let _rx4 = select.add(rx4);
     drop(_tx3);
     let res = select.select();
     assert!(res.is_ok());
     let res = res.unwrap();
     assert!(res == rx3);
     // Disconnected and empty
-    assert!(rx3.read_select(res).is_err());
-    select.remove(&rx3);
+    assert!(rx3.read_result(res).is_err());
+    drop(rx3);
     assert_eq!(select.try_select().unwrap_err(), TryRecvError::Empty);
     _tx2.send(200).expect("send");
     let res = select.select().unwrap();
     assert!(res == rx2);
     println!("select_result {:?}, rx2 {:?}", res, rx2);
-    assert_eq!(rx2.read_select(res).unwrap(), 200);
+    assert_eq!(rx2.read_result(res).unwrap(), 200);
 }
 
 #[logfn]
 #[rstest]
-fn test_select_basic_disconnect_after_park(setup_log: ()) {
+#[case(RR::new())]
+#[case(Biased::new())]
+#[case(Rand::new())]
+fn test_select_basic_disconnect_after_park<M: SelectMode>(setup_log: (), #[case] mode: M) {
     let (_tx1, rx1) = mpmc::bounded_blocking::<i32>(10);
     let (_tx2, rx2) = mpmc::bounded_blocking::<i32>(10);
     let (_tx3, rx3) = mpmc::bounded_blocking::<i32>(10);
     let (_tx4, rx4) = mpmc::bounded_blocking::<i32>(10);
-    let mut select = Select::new();
-    select.add(&rx1);
-    select.add(&rx2);
-    select.add(&rx3);
-    select.add(&rx4);
+    let select = Select::new();
+    let _rx1 = select.add(rx1);
+    let rx2 = select.add(rx2);
+    let rx3 = select.add(rx3);
+    let _rx4 = select.add(rx4);
     let barrier = Arc::new(Barrier::new(2));
     let _barrier = barrier.clone();
     let th = spawn_named_thread!("sleep", move || {
@@ -113,19 +178,22 @@ fn test_select_basic_disconnect_after_park(setup_log: ()) {
     let res = res.unwrap();
     assert!(res == rx3);
     // Disconnected and empty
-    assert!(rx3.read_select(res).is_err());
+    assert!(rx3.read_result(res).is_err());
     let _ = th.join();
-    select.remove(&rx3);
+    drop(rx3);
     assert_eq!(select.try_select().unwrap_err(), TryRecvError::Empty);
     _tx2.send(200).expect("send");
     let res = select.select().unwrap();
     assert!(res == rx2);
-    assert_eq!(rx2.read_select(res).unwrap(), 200);
+    assert_eq!(rx2.read_result(res).unwrap(), 200);
 }
 
 #[logfn]
 #[rstest]
-fn test_select_pressure_sender_close_select(setup_log: ()) {
+#[case(RR::new())]
+#[case(Biased::new())]
+#[case(Rand::new())]
+fn test_select_pressure_sender_close_select<M: SelectMode>(setup_log: (), #[case] mode: M) {
     const ITEMS: usize = 2; // per sender
     let _deadline = Instant::now() + Duration::from_secs(10);
     let mut iters = 0usize;
@@ -144,9 +212,9 @@ fn test_select_pressure_sender_close_select(setup_log: ()) {
         }
         let (tx1, rx1) = mpmc::bounded_blocking::<usize>(10);
         let (tx2, rx2) = mpmc::bounded_blocking::<usize>(10);
-        let mut select = Select::new();
-        select.add(&rx1);
-        select.add(&rx2);
+        let select = Select::new();
+        let mut o_rx1 = Some(select.add(rx1));
+        let mut o_rx2 = Some(select.add(rx2));
         let mut th_s = Vec::new();
         th_s.push(spawn_named_thread!("sender1", move || {
             for i in 0..ITEMS {
@@ -163,18 +231,18 @@ fn test_select_pressure_sender_close_select(setup_log: ()) {
         }));
         let mut got = BTreeSet::new();
         while let Ok(res) = select.select() {
-            if res == rx1 {
-                if let Ok(_item) = rx1.read_select(res) {
+            if res == o_rx1 {
+                if let Ok(_item) = o_rx1.as_ref().unwrap().read_result(res) {
                     got.insert(_item);
                 } else {
-                    select.remove(&rx1);
+                    let _ = o_rx1.take();
                 }
             } else {
-                assert_eq!(res, rx2);
-                if let Ok(_item) = rx2.read_select(res) {
+                assert_eq!(res, o_rx2);
+                if let Ok(_item) = o_rx2.as_ref().unwrap().read_result(res) {
                     got.insert(_item);
                 } else {
-                    select.remove(&rx2);
+                    let _ = o_rx2.take();
                 }
             }
         }
@@ -187,7 +255,10 @@ fn test_select_pressure_sender_close_select(setup_log: ()) {
 
 #[logfn]
 #[rstest]
-fn test_select_pressure_sender_close_try_select(setup_log: ()) {
+#[case(RR::new())]
+#[case(Biased::new())]
+#[case(Rand::new())]
+fn test_select_pressure_sender_close_try_select<M: SelectMode>(setup_log: (), #[case] mode: M) {
     const ITEMS: usize = 2; // per sender
     let _deadline = Instant::now() + Duration::from_secs(10);
     let mut iters = 0usize;
@@ -206,9 +277,9 @@ fn test_select_pressure_sender_close_try_select(setup_log: ()) {
         }
         let (tx1, rx1) = mpmc::bounded_blocking::<usize>(10);
         let (tx2, rx2) = mpmc::bounded_blocking::<usize>(10);
-        let mut select = Select::new();
-        select.add(&rx1);
-        select.add(&rx2);
+        let select = Select::new();
+        let mut o_rx1 = Some(select.add(rx1));
+        let mut o_rx2 = Some(select.add(rx2));
         let mut th_s = Vec::new();
         th_s.push(spawn_named_thread!("sender1", move || {
             for i in 0..ITEMS {
@@ -227,35 +298,35 @@ fn test_select_pressure_sender_close_try_select(setup_log: ()) {
         loop {
             match select.try_select() {
                 Ok(res) => {
-                    if res == rx1 {
-                        if let Ok(_item) = rx1.read_select(res) {
+                    if res == o_rx1 {
+                        if let Ok(_item) = o_rx1.as_ref().unwrap().read_result(res) {
                             got.insert(_item);
                         } else {
-                            select.remove(&rx1);
+                            let _ = o_rx1.take();
                         }
                     } else {
-                        assert_eq!(res, rx2);
-                        if let Ok(_item) = rx2.read_select(res) {
+                        assert_eq!(res, o_rx2);
+                        if let Ok(_item) = o_rx2.as_ref().unwrap().read_result(res) {
                             got.insert(_item);
                         } else {
-                            select.remove(&rx2);
+                            let _ = o_rx2.take();
                         }
                     }
                 }
                 Err(TryRecvError::Empty) => {
                     if let Ok(res) = select.select() {
-                        if res == rx1 {
-                            if let Ok(_item) = rx1.read_select(res) {
+                        if res == o_rx1 {
+                            if let Ok(_item) = o_rx1.as_ref().unwrap().read_result(res) {
                                 got.insert(_item);
                             } else {
-                                select.remove(&rx1);
+                                let _ = o_rx1.take();
                             }
                         } else {
-                            assert_eq!(res, rx2);
-                            if let Ok(_item) = rx2.read_select(res) {
+                            assert_eq!(res, o_rx2);
+                            if let Ok(_item) = o_rx2.as_ref().unwrap().read_result(res) {
                                 got.insert(_item);
                             } else {
-                                select.remove(&rx2);
+                                let _ = o_rx2.take();
                             }
                         }
                     }
@@ -272,7 +343,10 @@ fn test_select_pressure_sender_close_try_select(setup_log: ()) {
 
 #[logfn]
 #[rstest]
-fn test_select_basic_loop(setup_log: ()) {
+#[case(RR::new())]
+#[case(Biased::new())]
+#[case(Rand::new())]
+fn test_select_basic_loop<M: SelectMode>(setup_log: (), #[case] mode: M) {
     let (tx1, rx1) = mpmc::unbounded_blocking::<i32>();
     let (tx2, rx2) = mpmc::bounded_blocking::<i32>(10);
     let (tx3, rx3): (MTx<mpmc::One<i32>>, MRx<mpmc::One<i32>>) = mpmc::build(mpmc::One::new());
@@ -280,13 +354,13 @@ fn test_select_basic_loop(setup_log: ()) {
     let (tx5, rx5) = mpsc::bounded_blocking::<i32>(10);
     let (tx6, rx6): (MTx<mpsc::One<i32>>, Rx<mpsc::One<i32>>) = mpsc::new();
 
-    let mut select = Select::new();
-    select.add(&rx1);
-    select.add(&rx2);
-    select.add(&rx3);
-    select.add(&rx4);
-    select.add(&rx5);
-    select.add(&rx6);
+    let select = Select::new();
+    let mut o_rx1 = Some(select.add(rx1));
+    let mut o_rx2 = Some(select.add(rx2));
+    let mut o_rx3 = Some(select.add(rx3));
+    let mut o_rx4 = Some(select.add(rx4));
+    let mut o_rx5 = Some(select.add(rx5));
+    let mut o_rx6 = Some(select.add(rx6));
 
     let t1 = spawn_named_thread!("tx1", move || {
         for i in 0..10 {
@@ -340,68 +414,68 @@ fn test_select_basic_loop(setup_log: ()) {
             }
         };
 
-        if res == rx1 {
-            match rx1.read_select(res) {
+        if res == o_rx1 {
+            match o_rx1.as_ref().unwrap().read_result(res) {
                 Ok(val) => {
                     sum += val;
                 }
                 Err(RecvError) => {
                     println!("rx1 disconnected, removing from select.");
-                    select.remove(&rx1);
+                    let _ = o_rx1.take();
                 }
             }
-        } else if res == rx2 {
-            match rx2.read_select(res) {
+        } else if res == o_rx2 {
+            match o_rx2.as_ref().unwrap().read_result(res) {
                 Ok(val) => {
                     sum += val;
                 }
                 Err(RecvError) => {
                     println!("rx2 disconnected, removing from select.");
-                    select.remove(&rx2);
+                    let _ = o_rx2.take();
                 }
             }
-        } else if res == rx3 {
-            match rx3.read_select(res) {
+        } else if res == o_rx3 {
+            match o_rx3.as_ref().unwrap().read_result(res) {
                 Ok(val) => {
                     sum += val;
                 }
                 Err(RecvError) => {
                     println!("rx3 disconnected, removing from select.");
-                    select.remove(&rx3);
+                    let _ = o_rx3.take();
                 }
             }
-        } else if res == rx4 {
-            match rx4.read_select(res) {
+        } else if res == o_rx4 {
+            match o_rx4.as_ref().unwrap().read_result(res) {
                 Ok(val) => {
                     sum += val;
                 }
                 Err(RecvError) => {
                     println!("rx4 disconnected, removing from select.");
-                    select.remove(&rx4);
+                    let _ = o_rx4.take();
                 }
             }
-        } else if res == rx5 {
-            match rx5.read_select(res) {
+        } else if res == o_rx5 {
+            match o_rx5.as_ref().unwrap().read_result(res) {
                 Ok(val) => {
                     sum += val;
                 }
                 Err(RecvError) => {
                     println!("rx5 disconnected, removing from select.");
-                    select.remove(&rx5);
+                    let _ = o_rx5.take();
                 }
             }
-        } else if res == rx6 {
-            match rx6.read_select(res) {
+        } else if res == o_rx6 {
+            match o_rx6.as_ref().unwrap().read_result(res) {
                 Ok(val) => {
                     sum += val;
                 }
                 Err(RecvError) => {
                     println!("rx6 disconnected, removing from select.");
-                    select.remove(&rx6);
+                    let _ = o_rx6.take();
                 }
             }
         } else {
-            panic!("unknown token");
+            panic!("unknown res");
         }
     }
 
@@ -423,27 +497,26 @@ fn test_select_remove_mid(setup_log: ()) {
     let (tx2, rx2) = mpsc::bounded_blocking::<i32>(10);
     let (tx3, rx3) = spsc::bounded_blocking::<i32>(10);
 
-    let mut select = Select::new();
-    select.add(&rx1);
-    select.add(&rx2);
-    select.add(&rx3);
+    let select = Select::new();
+    let rx1 = select.add(rx1);
+    let rx2 = select.add(rx2);
+    let rx3 = select.add(rx3);
 
     // Remove rx2 (middle)
-    select.remove(&rx2);
-
+    drop(rx2);
     tx1.send(1).unwrap();
     tx3.send(3).unwrap();
-    tx2.send(2).unwrap(); // Should be ignored
+    assert!(tx2.send(2).is_err()); // Should be ignored
 
     let mut results = Vec::new();
     for _ in 0..2 {
         let res = select.select().unwrap();
         if res == rx1 {
-            results.push(rx1.read_select(res).unwrap());
+            results.push(rx1.read_result(res).unwrap());
         } else if res == rx3 {
-            results.push(rx3.read_select(res).unwrap());
+            results.push(rx3.read_result(res).unwrap());
         } else {
-            panic!("Unexpected token");
+            panic!("Unexpected res");
         }
     }
 
@@ -458,16 +531,14 @@ fn test_select_remove_mid(setup_log: ()) {
 #[rstest]
 fn test_select_mixed_flavors(setup_log: ()) {
     // Test mixing List (unbounded), Array (bounded > 1) and One (explicit One)
-    let (tx_list, rx_list) = mpmc::unbounded_blocking::<i32>();
-    let (tx_array, rx_array) = mpmc::bounded_blocking::<i32>(10);
-    let (tx_one, rx_one): (MTx<mpmc::One<i32>>, MRx<mpmc::One<i32>>) =
-        mpmc::build(mpmc::One::new());
+    let (tx_list, rx_list) = spsc::unbounded_blocking::<i32>();
+    let (tx_array, rx_array) = spsc::bounded_blocking::<i32>(10);
+    let (tx_one, rx_one): (Tx<spsc::One<i32>>, Rx<spsc::One<i32>>) = spsc::build(spsc::One::new());
 
-    let mut select = Select::new();
-    select.add(&rx_list);
-    select.add(&rx_array);
-    select.add(&rx_one);
-
+    let select = Select::new();
+    let rx_list = select.add(rx_list);
+    let rx_array = select.add(rx_array);
+    let rx_one = select.add(rx_one);
     tx_list.send(1).expect("send");
     tx_array.send(2).expect("send");
     tx_one.send(3).expect("send");
@@ -476,16 +547,15 @@ fn test_select_mixed_flavors(setup_log: ()) {
     for _ in 0..3 {
         let res = select.select().unwrap();
         if res == rx_list {
-            results.push(rx_list.read_select(res).unwrap());
+            results.push(rx_list.read_result(res).unwrap());
         } else if res == rx_array {
-            results.push(rx_array.read_select(res).unwrap());
+            results.push(rx_array.read_result(res).unwrap());
         } else if res == rx_one {
-            results.push(rx_one.read_select(res).unwrap());
+            results.push(rx_one.read_result(res).unwrap());
         } else {
-            panic!("Unexpected token");
+            unreachable!();
         }
     }
-
     results.sort();
     assert_eq!(results, vec![1, 2, 3]);
 }
@@ -511,13 +581,13 @@ fn test_select_pressure(setup_log: (), #[case] producers: usize) {
     let (tx_mpsc_array, rx_mpsc_array) = mpsc::bounded_blocking::<usize>(100);
     let (tx_mpsc_one, rx_mpsc_one): (MTx<mpsc::One<usize>>, Rx<mpsc::One<usize>>) = mpsc::new();
 
-    let mut select = Select::new();
-    select.add(&rx_list);
-    select.add(&rx_array);
-    select.add(&rx_one);
-    select.add(&rx_mpsc_list);
-    select.add(&rx_mpsc_array);
-    select.add(&rx_mpsc_one);
+    let select = Select::new();
+    let mut o_rx_list = Some(select.add(rx_list));
+    let mut o_rx_array = Some(select.add(rx_array));
+    let mut o_rx_one = Some(select.add(rx_one));
+    let mut o_rx_mpsc_list = Some(select.add(rx_mpsc_list));
+    let mut o_rx_mpsc_array = Some(select.add(rx_mpsc_array));
+    let mut o_rx_mpsc_one = Some(select.add(rx_mpsc_one));
 
     let round = ROUND;
     let total_messages = round * 6 * producers;
@@ -577,35 +647,46 @@ fn test_select_pressure(setup_log: (), #[case] producers: usize) {
 
     let mut count = 0;
     while count < total_messages {
-        let res = select.select();
-        match res {
-            Ok(token) => {
-                if token == rx_list {
-                    if rx_list.read_select(token).is_ok() {
+        match select.select() {
+            Ok(res) => {
+                if res == o_rx_list {
+                    if o_rx_list.as_ref().unwrap().read_result(res).is_ok() {
                         count += 1;
+                    } else {
+                        let _ = o_rx_list.take();
                     }
-                } else if token == rx_array {
-                    if rx_array.read_select(token).is_ok() {
+                } else if res == o_rx_array {
+                    if o_rx_array.as_ref().unwrap().read_result(res).is_ok() {
                         count += 1;
+                    } else {
+                        let _ = o_rx_array.take();
                     }
-                } else if token == rx_one {
-                    if rx_one.read_select(token).is_ok() {
+                } else if res == o_rx_one {
+                    if o_rx_one.as_ref().unwrap().read_result(res).is_ok() {
                         count += 1;
+                    } else {
+                        let _ = o_rx_one.take();
                     }
-                } else if token == rx_mpsc_list {
-                    if rx_mpsc_list.read_select(token).is_ok() {
+                } else if res == o_rx_mpsc_list {
+                    if o_rx_mpsc_list.as_ref().unwrap().read_result(res).is_ok() {
                         count += 1;
+                    } else {
+                        let _ = o_rx_mpsc_list.take();
                     }
-                } else if token == rx_mpsc_array {
-                    if rx_mpsc_array.read_select(token).is_ok() {
+                } else if res == o_rx_mpsc_array {
+                    if o_rx_mpsc_array.as_ref().unwrap().read_result(res).is_ok() {
                         count += 1;
+                    } else {
+                        let _ = o_rx_mpsc_array.take();
                     }
-                } else if token == rx_mpsc_one {
-                    if rx_mpsc_one.read_select(token).is_ok() {
+                } else if res == o_rx_mpsc_one {
+                    if o_rx_mpsc_one.as_ref().unwrap().read_result(res).is_ok() {
                         count += 1;
+                    } else {
+                        let _ = o_rx_mpsc_one.take();
                     }
                 } else {
-                    panic!("unknown token");
+                    unreachable!();
                 }
             }
             Err(_) => {
@@ -626,39 +707,39 @@ fn test_select_null(setup_log: ()) {
     let (tx, rx) = mpmc::bounded_blocking::<i32>(10);
     let (stop_tx, stop_rx) = mpmc::Null::new().new_blocking();
 
-    let mut select = Select::new();
-    select.add(&rx);
-    select.add(&stop_rx);
-
-    let h = spawn_named_thread!("tx_null", move || {
-        for i in 0..10 {
-            tx.send(i).unwrap();
-        }
-        thread::sleep(Duration::from_millis(50));
-        drop(stop_tx);
-    });
-
     let mut count = 0;
-    loop {
-        let res = select.select().unwrap();
-        if res == rx {
-            if let Ok(_item) = rx.read_select(res) {
-                assert_eq!(_item, count);
-                count += 1;
+    {
+        // NOTE: use biased to ensure polling order here
+        let select = Select::new_bised();
+        let o_stop_rx = Some(select.add(stop_rx));
+        let o_rx = Some(select.add(rx));
+
+        let h = spawn_named_thread!("tx_null", move || {
+            for i in 0..10 {
+                tx.send(i).unwrap();
             }
-        } else if res == stop_rx {
-            if stop_rx.read_select(res).is_err() {
-                while let Ok(_item) = rx.try_recv() {
+            thread::sleep(Duration::from_millis(50));
+            drop(stop_tx);
+            drop(tx);
+        });
+
+        loop {
+            let res = select.select().unwrap();
+            if res == o_rx {
+                if let Ok(_item) = o_rx.as_ref().unwrap().read_result(res) {
                     assert_eq!(_item, count);
                     count += 1;
+                } else {
+                    unreachable!();
                 }
+            } else if res == o_stop_rx {
+                assert!(o_stop_rx.as_ref().unwrap().read_result(res).is_err());
+                println!("break at stop_rx");
                 break;
-            } else {
-                unreachable!();
             }
         }
+        h.join().unwrap();
     }
-    h.join().unwrap();
     assert_eq!(count, 10);
 }
 
@@ -672,22 +753,22 @@ fn test_select_pressure_concurrent(setup_log: ()) {
         let rx_list_clone = rx_list.clone();
         let rx_array_clone = rx_array.clone();
         th_recv.push(spawn_named_thread!(format!("tx {i}"), move || {
-            let mut select = Select::new();
-            select.add(&rx_list_clone);
-            select.add(&rx_array_clone);
+            let select = Select::new();
+            let mut o_rx_list = Some(select.add(rx_list_clone));
+            let mut o_rx_array = Some(select.add(rx_array_clone));
             let mut local_sum: usize = 0;
             loop {
                 match select.select() {
                     Ok(res) => {
-                        if res == rx_list_clone {
-                            if rx_list_clone.read_select(res).is_err() {
-                                select.remove(&rx_list_clone);
+                        if res == o_rx_list {
+                            if o_rx_list.as_ref().unwrap().read_result(res).is_err() {
+                                let _ = o_rx_list.take();
                             } else {
                                 local_sum += 1;
                             }
-                        } else if res == rx_array_clone {
-                            if rx_array_clone.read_select(res).is_err() {
-                                select.remove(&rx_array_clone);
+                        } else if res == o_rx_array {
+                            if o_rx_array.as_ref().unwrap().read_result(res).is_err() {
+                                let _ = o_rx_array.take();
                             } else {
                                 local_sum += 1;
                             }
@@ -1418,12 +1499,12 @@ fn test_multiplex_weighted_skip_empty(setup_log: ()) {
 
 #[logfn]
 #[rstest]
-#[should_panic(expected = "is dropped without read_select()")]
+#[should_panic(expected = "is dropped without read_result()")]
 fn test_select_result_dropped(setup_log: ()) {
     let (tx, rx) = mpsc::bounded_blocking::<usize>(4);
     tx.try_send(1).unwrap();
-    let mut sel = Select::new();
-    sel.add(&rx);
+    let sel = Select::new();
+    let _rx = sel.add(rx);
     drop(sel.try_select().unwrap());
 }
 

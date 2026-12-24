@@ -32,34 +32,91 @@
 // - If the user incorrectly uses a `SelectResult` from one channel on a different receiver,
 //   this pointer address is checked, causing a panic to ensure safety.
 
-use super::SelectMode;
-use crate::flavor::{ChannelSharedSelect, Token};
+use crate::flavor::{ChannelSharedSelect, Flavor, Token};
 use crate::shared::{check_timeout, ChannelShared};
 use crate::trace_log;
 use crate::waker::WakerState;
 use crate::waker_registry::SelectWaker;
-use crate::ReceiverType;
-use crate::{RecvError, RecvTimeoutError, TryRecvError};
+use crate::{RecvError, RecvTimeoutError, Rx, TryRecvError};
 use crossfire_utils::backoff::*;
 use smallvec::SmallVec;
-use std::collections::hash_map::DefaultHasher;
+use std::cell::{Cell, UnsafeCell};
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::marker::PhantomData;
 use std::ops::Add;
-use std::sync::{atomic::Ordering, Arc};
+use std::ptr::NonNull;
+use std::sync::{atomic::Ordering::SeqCst, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// The select interface only support select from receivers.
 ///
-/// - The user add receivers for subscription.
-/// - call [Select::select] or [Select::select_timeout] and get [SelectResult]
-/// - Use [read_select](crate::Rx::read_select) to handle [SelectResult]. (A `SelectResult` that is
-///   dropped without `read_select()` panics, because its message would be lost.)
-/// - Although the `Select` object has a lifecycle and should live inside a function scope, it can be reused in a loop.
-/// - On drop it will automatically cancel all registration.
+/// Tree Modes:
+/// - [RR]
+/// - [Biased]
+/// - [Rand]
 ///
-/// ## Example
+/// Usage:
+/// - Adding: Call [Select::add] to wrap [Rx](crate::Rx) with [SelectEndpoint] to subscription events.
+/// - Remove:
+///   - Dropping a `SelectEndpoint` will remove subscription from `Select`, and close the original `Rx`
+///   - You can also use `into()` to detach it from `Select` and convert back to original `Rx`
+/// - call [Select::select] or [Select::select_timeout] and get [SelectResult]
+///   - You can compare `SelectResult` with `SelectEndpoint` to match the channel ready to read
+///   - Use [SelectEndpoint::read_result] to consume `SelectResult`, return the message on Ok.
+///     - If all senders has dropped, it return RecvError, you should drop [SelectEndpoint], which will ubsuscribe from `Select`.
+///     - **Warning**: If you don't remove disconnected receivers, the next select() will immediately return the same `SelectResult` again (which make cpu in busy loop).
+///   - Will raise a panic if A `SelectResult` dropped without `read_result()`, because it is a logical error
+///     that message would be lost and forever block the channel.
+/// - `Select` object can be reused in a loop, if you keep its SelectEndpoint.
+///
+/// ## Example (casual select)
+///
+/// ```rust
+///
+/// use std::thread;
+/// use crossfire::{mpsc, mpmc, Rx, select::Select};
+///
+/// let (tx1, rx1) = mpmc::bounded_blocking::<i32>(10);
+/// let (tx2, rx2) = mpsc::unbounded_blocking::<usize>();
+///
+/// let _tx1 = tx1.clone();
+/// thread::spawn(move || {
+///     _tx1.send(100).expect("send");
+/// });
+///
+/// let _tx2 = tx2.clone();
+/// thread::spawn(move || {
+///     _tx2.send(200).expect("send");
+/// });
+///
+/// let select = Select::new_rand();
+/// let rx1 = select.add(rx1);
+/// let rx2 = select.add(rx2);
+/// let res = select.select().unwrap();
+/// if res == rx1 {
+///     assert_eq!(rx1.read_result(res).unwrap(), 100i32);
+/// } else if res == rx2 {
+///     let v = rx2.read_result(res).unwrap();
+///     assert!(v == 200 || v == 300);
+/// }
+///
+/// drop(rx1);
+///
+/// // get the original rx
+/// let rx2: Rx<_> = rx2.into();
+///
+/// // the registration in Select is now empty
+/// assert!(select.select().is_err());
+/// assert!(tx1.is_disconnected());
+///
+/// tx2.send(300).expect("send");
+/// let v = rx2.try_recv().unwrap();
+/// assert!(v == 200 || v == 300);
+/// ```
+///
+/// ## Example (select in a loop)
 ///
 /// ```rust
 /// use crossfire::{mpmc, mpsc, RecvError};
@@ -76,129 +133,290 @@ use std::time::{Duration, Instant};
 /// drop(tx1);
 /// drop(tx2);
 ///
-/// let mut select = Select::new();
-/// select.add(&rx1);
-/// select.add(&rx2);
+/// let mut select = Select::new_rr();
+/// let mut o_rx1 = Some(select.add(rx1));
+/// let mut o_rx2 = Some(select.add(rx2));
 ///
 /// // Loop until all channels are disconnected and removed from select
 /// loop {
 ///     // When `select()` returns `Err(RecvError)`, it means all channels
 ///     // previously added to `select` have been disconnected or removed.
 ///     // In such a case, there's nothing left to select from, so we break.
-///     let res = match select.select() {
-///         Ok(res) => res,
+///     match select.select() {
+///         Ok(res) => {
+///             // We have impl PartialEq for `Option<SelectEndpoint>`
+///             if res == o_rx1 {
+///                 match o_rx1.as_ref().unwrap().read_result(res) {
+///                     Ok(val) => println!("Received from rx1: {}", val),
+///                     Err(RecvError) => { // Now RecvError
+///                         println!("rx1 disconnected, removing from select.");
+///                         let _ = o_rx1.take(); // Remove disconnected receiver
+///                     },
+///                 }
+///             } else {
+///                 debug_assert_eq!(res, o_rx2);
+///                 match o_rx2.as_ref().unwrap().read_result(res) {
+///                     Ok(val) => println!("Received from rx2: {}", val),
+///                     Err(RecvError) => { // Now RecvError
+///                         println!("rx2 disconnected, removing from select.");
+///                         let _ = o_rx2.take(); // Remove disconnected receiver
+///                     }
+///                 }
+///             }
+///         }
 ///         Err(RecvError) => {
 ///             println!("All channels disconnected or removed from select. Breaking loop.");
 ///             break;
 ///         },
 ///     };
 ///
-///     // Handle the result from the ready receiver
-///     if res == rx1 {
-///         match rx1.read_select(res) {
-///             Ok(val) => println!("Received from rx1: {}", val),
-///             Err(RecvError) => { // Now RecvError
-///                 println!("rx1 disconnected, removing from select.");
-///                 select.remove(&rx1); // Remove disconnected receiver
-///             },
-///         }
-///     } else if res == rx2 {
-///         match rx2.read_select(res) {
-///             Ok(val) => println!("Received from rx2: {}", val),
-///             Err(RecvError) => { // Now RecvError
-///                 println!("rx2 disconnected, removing from select.");
-///                 select.remove(&rx2); // Remove disconnected receiver
-///             },
-///         }
-///     }
+///
 /// }
 /// ```
-pub struct Select<'a> {
-    handlers: SmallVec<[RecvHandle<'a>; 32]>,
+pub struct Select<M: SelectMode = RR> {
+    _handlers: UnsafeCell<SmallVec<[RecvHandle<M::Slot>; 8]>>,
     waker: Arc<SelectWaker>,
-    mode: SelectMode,
-    next_index: usize,
-    rng: u64,
+    mode: M,
+    // use a flag to check that whether there's unconsumed SelectResult.
+    // because select() / try_select() cannot have `&mut self`
+    clean: Cell<bool>,
 }
 
-impl<'a> Select<'a> {
-    /// Initialize Select with fair, round-robin strategy
-    pub fn new() -> Self {
-        Self::new_with(SelectMode::RR)
+unsafe impl<M: SelectMode> Send for Select<M> {}
+
+pub trait SelectMode: SelectModePriv + fmt::Debug {
+    fn new() -> Self;
+}
+
+trait SelectModePriv {
+    type Slot: Default;
+
+    fn begin(&self, limit: usize) -> usize;
+
+    fn got(&self, rx: &RecvHandle<Self::Slot>, limit: usize);
+}
+
+/// Biased SelectMode, always try the first channel
+pub struct Biased();
+
+impl fmt::Debug for Biased {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Biased")
+    }
+}
+
+impl SelectMode for Biased {
+    #[inline(always)]
+    fn new() -> Self {
+        Self()
+    }
+}
+
+impl SelectModePriv for Biased {
+    type Slot = ();
+
+    #[inline(always)]
+    fn begin(&self, _limit: usize) -> usize {
+        0
     }
 
-    /// Initialize Select with fair strategy (check start from random channel)
-    #[inline]
-    pub fn new_random() -> Self {
-        Self::new_with(SelectMode::Rand)
-    }
+    #[inline(always)]
+    fn got(&self, _rx: &RecvHandle<Self::Slot>, _limit: usize) {}
+}
 
-    /// Initialize Select with bias strategy (check according to the order of `add()`)
-    #[inline]
-    pub fn new_bias() -> Self {
-        Self::new_with(SelectMode::Bias)
+/// Round-robin select mode with randomized initialization (suitable for loop)
+///
+/// It use weighted round-robin (which switch to next channel after 16 success)
+pub struct RR {
+    next: Cell<usize>,
+}
+
+impl fmt::Debug for RR {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RR")
     }
+}
+
+impl SelectMode for RR {
+    #[inline(always)]
+    fn new() -> Self {
+        let mut hasher = DefaultHasher::new();
+        Instant::now().hash(&mut hasher);
+        thread::current().id().hash(&mut hasher);
+        let mut seed = hasher.finish();
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        Self { next: Cell::new(seed as usize) }
+    }
+}
+
+impl SelectModePriv for RR {
+    type Slot = Cell<usize>;
 
     #[inline]
-    pub fn new_with(mode: SelectMode) -> Self {
-        let rng = if let SelectMode::Rand = mode {
-            let mut hasher = DefaultHasher::new();
-            Instant::now().hash(&mut hasher);
-            thread::current().id().hash(&mut hasher);
-            hasher.finish()
+    fn begin(&self, limit: usize) -> usize {
+        let idx = self.next.get();
+        if idx < limit {
+            idx
         } else {
+            self.next.set(0);
             0
-        };
-
-        Self {
-            mode,
-            handlers: SmallVec::new(),
-            waker: Arc::new(SelectWaker::new()),
-            next_index: 0,
-            rng,
         }
     }
 
-    /// Add a channel receiver for watch
     #[inline]
-    pub fn add<R: ReceiverType>(&mut self, recv: &'a R)
+    fn got(&self, rx: &RecvHandle<Self::Slot>, limit: usize) {
+        let count = rx.slot_info.get().wrapping_add(1);
+        rx.slot_info.set(count);
+        if count & 15 > 0 {
+        } else {
+            let idx = self.next.get().wrapping_add(1);
+            if idx < limit {
+                self.next.set(idx);
+            } else {
+                self.next.set(0);
+            }
+        }
+    }
+}
+
+/// Random SelectMode (suitable for oneshot select)
+///
+/// whhich generate a seed on each call
+pub struct Rand();
+
+impl fmt::Debug for Rand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Rand")
+    }
+}
+
+impl SelectMode for Rand {
+    #[inline(always)]
+    fn new() -> Self {
+        Self()
+    }
+}
+
+impl SelectModePriv for Rand {
+    type Slot = Cell<usize>;
+
+    #[inline]
+    fn begin(&self, limit: usize) -> usize {
+        let mut hasher = DefaultHasher::new();
+        Instant::now().hash(&mut hasher);
+        thread::current().id().hash(&mut hasher);
+        let mut seed = hasher.finish() as usize;
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % limit
+    }
+
+    #[inline]
+    fn got(&self, _rx: &RecvHandle<Self::Slot>, _limit: usize) {}
+}
+
+impl Select<Biased> {
+    #[inline]
+    pub fn new_bised() -> Self {
+        Self::new_with(Biased::new())
+    }
+}
+
+impl Select<RR> {
+    #[inline]
+    pub fn new() -> Self {
+        Self::new_with(RR::new())
+    }
+
+    #[inline]
+    pub fn new_rr() -> Self {
+        Self::new_with(RR::new())
+    }
+}
+
+impl Select<Rand> {
+    #[inline]
+    pub fn new_rand() -> Self {
+        Self::new_with(Rand::new())
+    }
+}
+
+impl<M: SelectMode> Select<M> {
+    #[inline]
+    pub fn new_with(mode: M) -> Self {
+        Self {
+            mode,
+            _handlers: UnsafeCell::new(SmallVec::new()),
+            waker: Arc::new(SelectWaker::new()),
+            clean: Cell::new(true),
+        }
+    }
+
+    #[inline]
+    fn handlers(&self) -> &mut SmallVec<[RecvHandle<M::Slot>; 8]> {
+        unsafe { &mut *self._handlers.get() }
+    }
+
+    /// Add a channel receiver for watch, and return a [SelectEndpoint]
+    ///
+    /// # Panic
+    ///
+    /// Panic if there's previous unconsumed `SelectResult` exists.
+    #[inline]
+    pub fn add<'a, F: Flavor, R: Into<Rx<F>>>(&'a self, rx: R) -> SelectEndpoint<'a, F, M>
     where
-        ChannelShared<R::Flavor>: ChannelSharedSelect,
+        ChannelShared<F>: ChannelSharedSelect,
     {
-        let shared: &ChannelShared<R::Flavor> = recv.as_ref();
-        self.handlers.push(RecvHandle {
+        let rx: Rx<F> = rx.into();
+        let shared_p = rx._shared;
+        let shared = NonNull::from(rx.shared() as &dyn ChannelSharedSelect);
+        std::mem::forget(rx);
+        self.handlers().push(RecvHandle {
             registered: false,
-            shared: shared as &dyn ChannelSharedSelect,
-            channel: recv as *const R as *const u8,
+            shared,
+            channel: shared_p.as_ptr() as *const u8,
+            slot_info: <M::Slot as Default>::default(),
         });
+        SelectEndpoint { _shared: shared_p, _phan: Default::default(), sel: self }
     }
 
     /// Remove a channel receiver from watch
-    pub fn remove<R: ReceiverType>(&mut self, recv: &R) {
-        let channel = recv as *const R as *const u8;
-        if let Some(index) = self.handlers.iter().position(|h| h.channel == channel) {
-            self.handlers[index].shared.cancel_waker(&self.waker);
-            self.handlers.remove(index);
-            if !self.handlers.is_empty() {
-                if self.next_index >= self.handlers.len() {
-                    self.next_index = 0;
-                }
-                // unregister all to avoid wrong hint within SelectWaker
-                for handler in &mut self.handlers {
-                    handler.registered = false;
-                    handler.shared.cancel_waker(&self.waker);
+    #[inline]
+    fn _remove<F: Flavor>(&self, channel_shared: NonNull<ChannelShared<F>>) -> Rx<F> {
+        let channel_p = channel_shared.as_ptr() as *const u8;
+        let handlers = self.handlers();
+        if let Some(index) = handlers.iter().position(|h| h.channel == channel_p) {
+            unsafe { channel_shared.as_ref().cancel_waker(&self.waker) };
+            // Safety: recover Rx instance here, to avoid leak report during panic
+            let rx = Rx::new(channel_shared);
+            if self.clean.get() {
+            } else {
+                if !thread::panicking() {
+                    panic!("Should not drop channel before existing SelectResult is consumed");
                 }
             }
+            handlers.remove(index);
+            if !handlers.is_empty() {
+                // unregister all to avoid wrong hint within SelectWaker
+                for handler in handlers {
+                    handler.registered = false;
+                    unsafe { handler.shared.as_ref().cancel_waker(&self.waker) };
+                }
+            }
+            rx
+        } else {
+            unreachable!();
         }
     }
 
     /// Attempts to select a message from any of the registered receivers without blocking.
     ///
-    /// # Safety
+    /// # Panic
     ///
-    /// Do not try_select/select twice without consume the SelectResult with read_select,
-    /// otherwise will double read.
-    /// ( This interface might change in the future).
+    /// Panic if there's previous unconsumed `SelectResult` exists.
     ///
     /// # Return Value
     /// - `Ok(SelectResult)` if a message or close event is immediately available from any channel.
@@ -206,21 +424,23 @@ impl<'a> Select<'a> {
     ///      result immediately on the next select.
     /// - `Err(TryRecvError::Empty)` if no messages are ready, but at least one channel is still connected.
     /// - `Err(TryRecvError::Disconnected)` if all registered channels are removed from select.
-    pub fn try_select(&mut self) -> Result<SelectResult, TryRecvError> {
-        if !self.handlers.is_empty() {
-            let idx = self._try_select_begin();
-            if let Some(res) = self._try_select(idx, true) {
-                return Ok(res);
+    pub fn try_select<'a>(&'a self) -> Result<SelectResult<'a>, TryRecvError> {
+        match self._try_select_begin() {
+            Ok(idx) => {
+                if let Some((token, channel)) = self._try_select(idx, true) {
+                    return Ok(SelectResult { token, channel, _phan: Default::default() });
+                }
+                self.clean.set(true);
+                Err(TryRecvError::Empty)
             }
-            Err(TryRecvError::Empty)
-        } else {
-            Err(TryRecvError::Disconnected)
+            Err(()) => Err(TryRecvError::Disconnected),
         }
     }
 
     #[inline(always)]
-    fn _try_select(&mut self, mut idx: usize, final_check: bool) -> Option<SelectResult> {
-        let len = self.handlers.len();
+    fn _try_select(&self, mut idx: usize, final_check: bool) -> Option<(Token, *const u8)> {
+        let handlers = self.handlers();
+        let len = handlers.len();
         debug_assert!(len > 0);
         for _ in 0..len {
             // Ensure idx is within bounds for the current iteration.
@@ -228,11 +448,9 @@ impl<'a> Select<'a> {
                 idx = 0;
             }
             // final_check=true also check if any channel is closed.
-            if let Ok(res) = self.handlers[idx].try_select(final_check) {
+            if let Ok(res) = handlers[idx].try_select(final_check) {
                 trace_log!("select ok idx={}", idx);
-                if self.mode == SelectMode::RR {
-                    self.next_index = idx + 1;
-                }
+                self.mode.got(&handlers[idx], len);
                 return Some(res);
             } else if final_check {
                 trace_log!("select: final_check {}", idx);
@@ -242,25 +460,16 @@ impl<'a> Select<'a> {
         None
     }
 
+    /// return Err(()) if there's no SelectEndpoint in it
     #[inline(always)]
-    fn _try_select_begin(&mut self) -> usize {
-        match self.mode {
-            SelectMode::Bias => 0,
-            SelectMode::RR => {
-                if self.next_index >= self.handlers.len() {
-                    0
-                } else {
-                    self.next_index
-                }
-            }
-            SelectMode::Rand => {
-                let mut x = self.rng;
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                self.rng = x;
-                (x as usize) % self.handlers.len()
-            }
+    fn _try_select_begin(&self) -> Result<usize, ()> {
+        let handlers = self.handlers();
+        if !handlers.is_empty() {
+            let clean = self.clean.take();
+            assert!(clean, "cannot select again if previous SelectResult is not consumed");
+            Ok(self.mode.begin(handlers.len()))
+        } else {
+            Err(())
         }
     }
 
@@ -268,11 +477,9 @@ impl<'a> Select<'a> {
     ///
     /// See [crate::select] document for usage
     ///
-    /// # Safety
+    /// # Panic
     ///
-    /// Do not try_select/select twice without consume the SelectResult with read_select,
-    /// otherwise will double read.
-    /// ( This interface might change in the future).
+    /// Panic if there's previous unconsumed `SelectResult` exists.
     ///
     /// # Return conditions:
     ///
@@ -280,10 +487,13 @@ impl<'a> Select<'a> {
     /// - For closed channel, you have to remove the receiver from select, otherwise the select
     ///   will already return immediately.
     /// - If there's no handler left in it, will return RecvError
-    pub fn select(&mut self) -> Result<SelectResult, RecvError> {
+    pub fn select<'a>(&'a self) -> Result<SelectResult<'a>, RecvError> {
         match self._select_blocking(None) {
             Ok(res) => Ok(res),
-            Err(true) => Err(RecvError),
+            Err(true) => {
+                self.clean.set(true);
+                Err(RecvError)
+            }
             _ => unreachable!(),
         }
     }
@@ -292,6 +502,10 @@ impl<'a> Select<'a> {
     ///
     /// See [crate::select] document for usage
     ///
+    /// # Panic
+    ///
+    /// Panic if there's previous unconsumed `SelectResult` exists.
+    ///
     /// # Return conditions:
     ///
     /// - Return Ok(SelectResult) when one of the channel has result or close.
@@ -299,143 +513,149 @@ impl<'a> Select<'a> {
     ///   will already return immediately.
     /// - For Timeout returns RecvTimeoutError::Timeout;
     /// - If there's no handler left in it, will return RecvTimeoutError::Disconnected.
-    pub fn select_timeout(&mut self, timeout: Duration) -> Result<SelectResult, RecvTimeoutError> {
+    pub fn select_timeout<'a>(
+        &'a self, timeout: Duration,
+    ) -> Result<SelectResult<'a>, RecvTimeoutError> {
         let deadline = Instant::now().add(timeout);
         match self._select_blocking(Some(deadline)) {
             Ok(res) => Ok(res),
-            Err(true) => Err(RecvTimeoutError::Disconnected),
-            Err(false) => Err(RecvTimeoutError::Timeout),
+            Err(true) => {
+                self.clean.set(true);
+                Err(RecvTimeoutError::Disconnected)
+            }
+            Err(false) => {
+                self.clean.set(true);
+                Err(RecvTimeoutError::Timeout)
+            }
         }
     }
 
     #[inline(always)]
-    fn _select_blocking(&mut self, deadline: Option<Instant>) -> Result<SelectResult, bool> {
+    fn _select_blocking<'a>(&'a self, deadline: Option<Instant>) -> Result<SelectResult<'a>, bool> {
         // Initial non-blocking check, respecting SelectMode
-        if self.handlers.is_empty() {
-            return Err(true); // All handlers are disconnected or removed
-        }
-        let mut idx = self._try_select_begin();
-        if let Some(res) = self._try_select(idx, false) {
-            return Ok(res);
-        }
-        let mut backoff = Backoff::from(BackoffConfig::detect());
-        backoff.snooze();
-        // If try_select returned None, we check if all handlers are gone.
-        loop {
-            loop {
-                if let Some(res) = self._try_select(idx, false) {
-                    return Ok(res);
+        match self._try_select_begin() {
+            Ok(mut idx) => {
+                if let Some((token, channel)) = self._try_select(idx, false) {
+                    return Ok(SelectResult { token, channel, _phan: Default::default() });
                 }
-                if backoff.snooze() {
-                    break;
+                let mut backoff = Backoff::from(BackoffConfig::detect());
+                backoff.snooze();
+                // If try_select returned None, we check if all handlers are gone.
+                loop {
+                    loop {
+                        if let Some((token, channel)) = self._try_select(idx, false) {
+                            return Ok(SelectResult { token, channel, _phan: Default::default() });
+                        }
+                        if backoff.snooze() {
+                            break;
+                        }
+                    }
+                    // init SelectWaker
+                    self.waker.init_blocking();
+                    // Register all handlers (handlers with `registered=true` may be skipped).
+                    {
+                        let handlers = self.handlers();
+                        for (i, handler) in handlers.iter_mut().enumerate() {
+                            handler.reg_waker(i, &self.waker);
+                        }
+                    }
+                    // After registration, do another check, this time with final_check=true
+                    if let Some((token, channel)) = self._try_select(idx, true) {
+                        return Ok(SelectResult { token, channel, _phan: Default::default() });
+                    }
+                    trace_log!("select: park");
+                    let mut state = WakerState::Init as u8;
+                    while state < WakerState::Woken as u8 {
+                        match check_timeout(deadline) {
+                            Ok(None) => {
+                                std::thread::park();
+                            }
+                            Ok(Some(dur)) => {
+                                std::thread::park_timeout(dur);
+                            }
+                            Err(_) => {
+                                return Err(false);
+                            }
+                        }
+                        state = self.waker.get_waker_state(SeqCst);
+                        trace_log!("select: unpark state={}", state);
+                    }
+                    // NOTE: there may be spurious wakeup, but since the SelectWaker is registered in
+                    // wake up, first check the one with hint
+                    idx = self.waker.get_hint();
+                    trace_log!("select: hint idx {}", idx);
                 }
             }
-            // init SelectWaker
-            self.waker.init_blocking();
-            // Register all handlers (handlers with `registered=true` may be skipped).
-            for (i, handler) in self.handlers.iter_mut().enumerate() {
-                handler.reg_waker(i, &self.waker);
-            }
-            // After registration, do another check, this time with final_check=true
-            if let Some(res) = self._try_select(idx, true) {
-                return Ok(res);
-            }
-            trace_log!("select: park");
-            let mut state = WakerState::Init as u8;
-            while state < WakerState::Woken as u8 {
-                match check_timeout(deadline) {
-                    Ok(None) => {
-                        std::thread::park();
-                    }
-                    Ok(Some(dur)) => {
-                        std::thread::park_timeout(dur);
-                    }
-                    Err(_) => {
-                        return Err(false);
-                    }
-                }
-                state = self.waker.get_waker_state(Ordering::SeqCst);
-                trace_log!("select: unpark state={}", state);
-            }
-            // NOTE: there may be spurious wakeup, but since the SelectWaker is registered in
-            // wake up, first check the one with hint
-            idx = self.waker.get_hint();
-            trace_log!("select: hint idx {}", idx);
+            Err(()) => return Err(true),
         }
     }
 }
 
-impl<'a> Drop for Select<'a> {
-    #[inline(always)]
-    fn drop(&mut self) {
-        for handler in &self.handlers {
-            handler.shared.cancel_waker(&self.waker);
-        }
+impl<M: SelectMode> fmt::Debug for Select<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Select{:?}", self.mode)
     }
 }
 
-impl<'a> std::fmt::Debug for Select<'a> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Select")
-    }
-}
-
-struct RecvHandle<'a> {
-    shared: &'a dyn ChannelSharedSelect,
+struct RecvHandle<T> {
+    shared: NonNull<dyn ChannelSharedSelect>,
     // If multi is true, the registration is persistent until cancel
     registered: bool,
     // for validate against unsafe usage
     channel: *const u8,
+    slot_info: T,
 }
 
-impl<'a> RecvHandle<'a> {
+impl<T> RecvHandle<T> {
+    /// return Token and channel pointer, without the lifetime
     #[inline(always)]
-    fn try_select(&self, final_check: bool) -> Result<SelectResult, ()> {
-        if let Some(token) = self.shared.try_select(final_check) {
-            return Ok(SelectResult { channel: self.channel, token });
+    fn try_select(&self, final_check: bool) -> Result<(Token, *const u8), ()> {
+        if let Some(token) = unsafe { self.shared.as_ref().try_select(final_check) } {
+            return Ok((token, self.channel));
         }
         Err(())
     }
 
     #[inline(always)]
     fn reg_waker(&mut self, index: usize, global_waker: &Arc<SelectWaker>) {
-        if !self.registered & self.shared.reg_waker(index, global_waker) {
+        if !self.registered & unsafe { self.shared.as_ref().reg_waker(index, global_waker) } {
             trace_log!("select: reg waker");
             self.registered = true;
         }
     }
 }
 
-/// The result from [Select::select], use for calling `read_select()` on the receiver type, may contains event to receive or disconnected event
+/// The result from [Select::select], use for calling `read_result()` on the receiver type, may contains event to receive or disconnected event
 ///
 /// # Panics
 ///
-/// Dropping a `SelectResult` without passing it to `read_select()` panics, because the message (or
+/// Dropping a `SelectResult` without passing it to `read_result()` panics, because the message (or
 /// the close event) would be lost.
 ///
 /// See the example of select interface.
-pub struct SelectResult {
+pub struct SelectResult<'a> {
     // for validation
-    pub(crate) channel: *const u8,
+    channel: *const u8,
     token: Token,
+    _phan: PhantomData<&'a ()>,
 }
 
-impl fmt::Debug for SelectResult {
+impl<'a> fmt::Debug for SelectResult<'a> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "SelectResult(from {:p})", self.channel)
     }
 }
 
-impl Drop for SelectResult {
+impl<'a> Drop for SelectResult<'a> {
     #[inline]
     fn drop(&mut self) {
         if !thread::panicking() {
-            panic!("{:?} is dropped without read_select()", self);
+            panic!("{:?} is dropped without read_result()", self);
         }
     }
 }
 
-impl SelectResult {
+impl<'a> SelectResult<'a> {
     /// Take the token without running the drop check.
     #[inline(always)]
     pub(crate) fn into_token(self) -> Token {
@@ -446,15 +666,95 @@ impl SelectResult {
 
     /// Check if the result is for specified receiver
     #[inline]
-    pub fn is_from<R: ReceiverType>(&self, rx: &R) -> bool {
-        self.channel == rx as *const R as *const u8
+    pub fn is_from<F: Flavor, M: SelectMode>(&'a self, rx: &SelectEndpoint<'_, F, M>) -> bool {
+        self.channel == rx._shared.as_ptr() as *const u8
     }
 }
 
-impl<R: ReceiverType> PartialEq<R> for SelectResult {
+impl<'a, F: Flavor, M: SelectMode> PartialEq<SelectEndpoint<'a, F, M>> for SelectResult<'a> {
     /// Short cut for [SelectResult::is_from()]
     #[inline]
-    fn eq(&self, other: &R) -> bool {
-        self.is_from(other)
+    fn eq(&self, other: &SelectEndpoint<'_, F, M>) -> bool {
+        self.is_from::<F, M>(other)
+    }
+}
+
+impl<'a, F: Flavor, M: SelectMode> PartialEq<&SelectEndpoint<'a, F, M>> for SelectResult<'a> {
+    /// Short cut for [SelectResult::is_from()]
+    #[inline]
+    fn eq(&self, other: &&SelectEndpoint<'_, F, M>) -> bool {
+        self.is_from::<F, M>(other)
+    }
+}
+
+impl<'a, F: Flavor, M: SelectMode> PartialEq<Option<SelectEndpoint<'a, F, M>>>
+    for SelectResult<'a>
+{
+    /// Short cut for [SelectResult::is_from()]
+    #[inline]
+    fn eq(&self, other: &Option<SelectEndpoint<'_, F, M>>) -> bool {
+        if let Some(ent) = other.as_ref() {
+            self.is_from::<F, M>(ent)
+        } else {
+            false
+        }
+    }
+}
+
+/// A wrapper for Rx added into Select
+///
+/// Lifetime 'a holds immutable reference on Select
+///
+/// User cannot call try_recv on original channel.
+/// On mpsc/spsc, this will prevent a double read from the same position
+/// if user call try_recv before consuming SelectResult with read_result().
+pub struct SelectEndpoint<'a, F: Flavor, M: SelectMode> {
+    _shared: NonNull<ChannelShared<F>>,
+    sel: &'a Select<M>,
+    _phan: PhantomData<fn(&'a ())>,
+}
+
+unsafe impl<'a, F: Flavor, M: SelectMode> Send for SelectEndpoint<'a, F, M> where F::Item: Send {}
+
+impl<'a, F: Flavor, M: SelectMode> SelectEndpoint<'a, F, M> {
+    /// Read the message from `SelectResult`.
+    ///
+    /// use in comibination with [Select](crate::select::Select), guarantee non-blocking.
+    ///
+    /// # Panics
+    ///
+    /// Panics if SelectResult from other receiver is passed.
+    #[inline(always)]
+    pub fn read_result(&self, result: SelectResult<'_>) -> Result<F::Item, RecvError> {
+        // NOTE: It's ok the SelectResult is null, read_with_token will return RecvError.
+        // Because select we cannot remove the channel from Select
+        assert_eq!(
+            self._shared.as_ptr() as *const u8,
+            result.channel,
+            "invalid use select with another channel"
+        );
+        self.sel.clean.set(true);
+        unsafe { self._shared.as_ref().read_with_token(result.into_token()) }
+    }
+}
+
+impl<'a, F: Flavor, M: SelectMode> From<SelectEndpoint<'a, F, M>> for Rx<F> {
+    fn from(this: SelectEndpoint<'a, F, M>) -> Rx<F> {
+        let rx = this.sel._remove(this._shared);
+        std::mem::forget(this);
+        rx
+    }
+}
+
+impl<'a, F: Flavor, M: SelectMode> fmt::Debug for SelectEndpoint<'a, F, M> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Rx{:p}", self._shared.as_ptr())
+    }
+}
+
+impl<'a, F: Flavor, M: SelectMode> Drop for SelectEndpoint<'a, F, M> {
+    #[inline]
+    fn drop(&mut self) {
+        let _rx = self.sel._remove(self._shared);
     }
 }

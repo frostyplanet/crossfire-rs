@@ -12,17 +12,9 @@
 
 #[allow(clippy::module_inception)]
 pub(crate) mod select;
-pub use select::{Select, SelectResult};
+pub use select::*;
 #[allow(private_interfaces)]
 mod multiplex;
 pub use multiplex::{Multiplex, Mux};
 mod multiplex_dyn;
 pub use multiplex_dyn::MultiplexDyn;
-
-#[derive(PartialEq, Debug, Clone, Copy)]
-#[repr(u8)]
-pub enum SelectMode {
-    RR,
-    Rand,
-    Bias,
-}
