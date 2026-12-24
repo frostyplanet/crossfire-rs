@@ -15,6 +15,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [3.1.24] - 2026-12-24
+
+### Fixed
+
+- Fix Send marker (issue #77).
+  Fix Send condition for Queue(s), Tx, Rx, AsyncTx, AsyncRx, SendFuture, RecvFuture.
+  Loosen requirement for Flavor/ChannelSharedSelect
+
+- select: Add safety note for try_select (issue #77)
+
+- select: Panic if a `SelectResult` is dropped without `read_select()` (issue #77 @lwz23)
+
+### Added
+
+- waitgroup: Impl CloneablePointer for WaitGroupZeroGuard
+
 ## [3.1.23] - 2026-11-18
 
 - waitgroup: Fix Guard Send signature (issue #75)
