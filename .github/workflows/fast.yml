@@ -30,6 +30,9 @@ jobs:
     - name: doc test & internal test
       run: cargo test
 
+    - name: compile fail test
+      run: cd test-suite; cargo test --doc
+
     - name: doc build
       run: cargo doc --all-features
 
