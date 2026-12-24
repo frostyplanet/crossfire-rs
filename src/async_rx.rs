@@ -1,5 +1,4 @@
-use crate::flavor::{FlavorMC, FlavorSelect};
-use crate::select::SelectResult;
+use crate::flavor::FlavorMC;
 use crate::stream::AsyncStream;
 #[cfg(feature = "trace_log")]
 use crate::tokio_task_id;
@@ -233,23 +232,6 @@ impl<F: Flavor> AsyncRx<F> {
     #[inline(always)]
     pub fn try_recv(&self) -> Result<F::Item, TryRecvError> {
         self.shared().try_recv()
-    }
-
-    /// This method use with [select](crate::select::Select), guarantee non-blocking
-    ///
-    /// # Panics
-    ///
-    /// Panics if SelectResult from other receiver is passed.
-    #[inline(always)]
-    pub fn read_select(&self, result: SelectResult) -> Result<F::Item, RecvError>
-    where
-        F: FlavorSelect,
-    {
-        assert_eq!(
-            self as *const Self as *const u8, result.channel,
-            "invalid use select with another channel"
-        );
-        self.as_ref().read_with_token(result.into_token())
     }
 
     /// Internal function might change in the future. For public version, use AsyncStream::poll_item() instead

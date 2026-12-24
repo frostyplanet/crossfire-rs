@@ -1,5 +1,4 @@
-use crate::flavor::{FlavorMC, FlavorSelect};
-use crate::select::SelectResult;
+use crate::flavor::FlavorMC;
 use crate::{
     shared::*, trace_log, AsyncRx, MAsyncRx, NotCloneable, ReceiverTypeBase, ReceiverTypePriv,
 };
@@ -87,7 +86,7 @@ impl<F: Flavor> Rx<F> {
     }
 
     #[inline(always)]
-    fn shared(&self) -> &ChannelShared<F> {
+    pub(crate) fn shared(&self) -> &ChannelShared<F> {
         unsafe { self._shared.as_ref() }
     }
 
@@ -228,22 +227,6 @@ impl<F: Flavor> Rx<F> {
     #[inline(always)]
     pub fn is_disconnected(&self) -> bool {
         self.shared().is_tx_closed()
-    }
-
-    /// This method use with [select](crate::select::Select::select), guarantee non-blocking
-    /// # Panics
-    ///
-    /// Panics if SelectResult from other receiver is passed.
-    #[inline(always)]
-    pub fn read_select(&self, result: SelectResult) -> Result<F::Item, RecvError>
-    where
-        F: FlavorSelect,
-    {
-        assert_eq!(
-            self as *const Self as *const u8, result.channel,
-            "invalid use select with another channel"
-        );
-        self.as_ref().read_with_token(result.into_token())
     }
 
     #[inline(always)]

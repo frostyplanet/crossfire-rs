@@ -33,20 +33,26 @@
 //   this pointer address is checked, causing a panic to ensure safety.
 
 use super::SelectMode;
-use crate::flavor::{ChannelSharedSelect, Token};
+use crate::flavor::{ChannelSharedSelect, Flavor, Token};
 use crate::shared::{check_timeout, ChannelShared};
 use crate::trace_log;
 use crate::waker::WakerState;
 use crate::waker_registry::SelectWaker;
-use crate::ReceiverType;
-use crate::{RecvError, RecvTimeoutError, TryRecvError};
+use crate::{RecvError, RecvTimeoutError, Rx, TryRecvError};
 use crossfire_utils::backoff::*;
 use smallvec::SmallVec;
-use std::collections::hash_map::DefaultHasher;
+use std::cell::UnsafeCell;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
 use std::ops::Add;
-use std::sync::{atomic::Ordering, Arc};
+use std::ptr::NonNull;
+use std::sync::{
+    atomic::{
+        AtomicUsize,
+        Ordering::{Relaxed, SeqCst},
+    },
+    Arc,
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -114,23 +120,17 @@ use std::time::{Duration, Instant};
 /// }
 /// ```
 pub struct Select<'a> {
-    handlers: SmallVec<[RecvHandle<'a>; 32]>,
+    _handlers: UnsafeCell<SmallVec<[RecvHandle; 8]>>,
     waker: Arc<SelectWaker>,
     mode: SelectMode,
-    next_index: usize,
-    rng: u64,
+    next_index: AtomicUsize,
+    _phan: PhantomData<&'a ()>,
 }
 
 impl<'a> Select<'a> {
     /// Initialize Select with fair, round-robin strategy
     pub fn new() -> Self {
         Self::new_with(SelectMode::RR)
-    }
-
-    /// Initialize Select with fair strategy (check start from random channel)
-    #[inline]
-    pub fn new_random() -> Self {
-        Self::new_with(SelectMode::Rand)
     }
 
     /// Initialize Select with bias strategy (check according to the order of `add()`)
@@ -141,52 +141,51 @@ impl<'a> Select<'a> {
 
     #[inline]
     pub fn new_with(mode: SelectMode) -> Self {
-        let rng = if let SelectMode::Rand = mode {
-            let mut hasher = DefaultHasher::new();
-            Instant::now().hash(&mut hasher);
-            thread::current().id().hash(&mut hasher);
-            hasher.finish()
-        } else {
-            0
-        };
-
         Self {
             mode,
-            handlers: SmallVec::new(),
+            _handlers: UnsafeCell::new(SmallVec::new()),
             waker: Arc::new(SelectWaker::new()),
-            next_index: 0,
-            rng,
+            next_index: AtomicUsize::new(0),
+            _phan: Default::default(),
         }
+    }
+
+    #[inline]
+    fn handlers(&self) -> &mut SmallVec<[RecvHandle; 8]> {
+        unsafe { &mut *self._handlers.get() }
     }
 
     /// Add a channel receiver for watch
     #[inline]
-    pub fn add<R: ReceiverType>(&mut self, recv: &'a R)
+    pub fn add<'b: 'a, F: Flavor>(&self, rx: &'b mut Rx<F>) -> SelectEndpoint<'a, 'b, F>
     where
-        ChannelShared<R::Flavor>: ChannelSharedSelect,
+        ChannelShared<F>: ChannelSharedSelect,
     {
-        let shared: &ChannelShared<R::Flavor> = recv.as_ref();
-        self.handlers.push(RecvHandle {
+        let shared_p = rx._shared;
+        let shared = NonNull::from(rx.shared() as &dyn ChannelSharedSelect);
+        self.handlers().push(RecvHandle {
             registered: false,
-            shared: shared as &dyn ChannelSharedSelect,
-            channel: recv as *const R as *const u8,
+            shared,
+            channel: shared_p.as_ptr() as *const u8,
         });
+        SelectEndpoint { _shared: shared_p, _phan: Default::default() }
     }
 
     /// Remove a channel receiver from watch
-    pub fn remove<R: ReceiverType>(&mut self, recv: &R) {
-        let channel = recv as *const R as *const u8;
-        if let Some(index) = self.handlers.iter().position(|h| h.channel == channel) {
-            self.handlers[index].shared.cancel_waker(&self.waker);
-            self.handlers.remove(index);
-            if !self.handlers.is_empty() {
-                if self.next_index >= self.handlers.len() {
-                    self.next_index = 0;
+    pub fn remove<F: Flavor>(&self, rx: SelectEndpoint<'a, '_, F>) {
+        let channel_p = rx._shared.as_ptr() as *const u8;
+        let handlers = self.handlers();
+        if let Some(index) = handlers.iter().position(|h| h.channel == channel_p) {
+            unsafe { handlers[index].shared.as_ref().cancel_waker(&self.waker) };
+            handlers.remove(index);
+            if !handlers.is_empty() {
+                if self.next_index.load(Relaxed) >= handlers.len() {
+                    self.next_index.store(0, Relaxed);
                 }
                 // unregister all to avoid wrong hint within SelectWaker
-                for handler in &mut self.handlers {
+                for handler in handlers {
                     handler.registered = false;
-                    handler.shared.cancel_waker(&self.waker);
+                    unsafe { handler.shared.as_ref().cancel_waker(&self.waker) };
                 }
             }
         }
@@ -206,21 +205,22 @@ impl<'a> Select<'a> {
     ///      result immediately on the next select.
     /// - `Err(TryRecvError::Empty)` if no messages are ready, but at least one channel is still connected.
     /// - `Err(TryRecvError::Disconnected)` if all registered channels are removed from select.
-    pub fn try_select(&mut self) -> Result<SelectResult, TryRecvError> {
-        if !self.handlers.is_empty() {
-            let idx = self._try_select_begin();
-            if let Some(res) = self._try_select(idx, true) {
-                return Ok(res);
+    pub fn try_select(&self) -> Result<SelectResult<'a>, TryRecvError> {
+        match self._try_select_begin() {
+            Ok(idx) => {
+                if let Some(res) = self._try_select(idx, true) {
+                    return Ok(res);
+                }
+                Err(TryRecvError::Empty)
             }
-            Err(TryRecvError::Empty)
-        } else {
-            Err(TryRecvError::Disconnected)
+            Err(()) => Err(TryRecvError::Disconnected),
         }
     }
 
     #[inline(always)]
-    fn _try_select(&mut self, mut idx: usize, final_check: bool) -> Option<SelectResult> {
-        let len = self.handlers.len();
+    fn _try_select(&self, mut idx: usize, final_check: bool) -> Option<SelectResult<'a>> {
+        let handlers = self.handlers();
+        let len = handlers.len();
         debug_assert!(len > 0);
         for _ in 0..len {
             // Ensure idx is within bounds for the current iteration.
@@ -228,10 +228,10 @@ impl<'a> Select<'a> {
                 idx = 0;
             }
             // final_check=true also check if any channel is closed.
-            if let Ok(res) = self.handlers[idx].try_select(final_check) {
+            if let Ok(res) = handlers[idx].try_select(final_check) {
                 trace_log!("select ok idx={}", idx);
                 if self.mode == SelectMode::RR {
-                    self.next_index = idx + 1;
+                    self.next_index.store(idx + 1, Relaxed);
                 }
                 return Some(res);
             } else if final_check {
@@ -243,24 +243,22 @@ impl<'a> Select<'a> {
     }
 
     #[inline(always)]
-    fn _try_select_begin(&mut self) -> usize {
-        match self.mode {
-            SelectMode::Bias => 0,
-            SelectMode::RR => {
-                if self.next_index >= self.handlers.len() {
-                    0
-                } else {
-                    self.next_index
+    fn _try_select_begin(&self) -> Result<usize, ()> {
+        let handlers = self.handlers();
+        if !handlers.is_empty() {
+            match self.mode {
+                SelectMode::Bias => Ok(0),
+                SelectMode::RR => {
+                    let next_idx = self.next_index.load(Relaxed);
+                    if next_idx < handlers.len() {
+                        Ok(next_idx)
+                    } else {
+                        Ok(0)
+                    }
                 }
             }
-            SelectMode::Rand => {
-                let mut x = self.rng;
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                self.rng = x;
-                (x as usize) % self.handlers.len()
-            }
+        } else {
+            Err(())
         }
     }
 
@@ -280,7 +278,7 @@ impl<'a> Select<'a> {
     /// - For closed channel, you have to remove the receiver from select, otherwise the select
     ///   will already return immediately.
     /// - If there's no handler left in it, will return RecvError
-    pub fn select(&mut self) -> Result<SelectResult, RecvError> {
+    pub fn select(&mut self) -> Result<SelectResult<'a>, RecvError> {
         match self._select_blocking(None) {
             Ok(res) => Ok(res),
             Err(true) => Err(RecvError),
@@ -299,7 +297,7 @@ impl<'a> Select<'a> {
     ///   will already return immediately.
     /// - For Timeout returns RecvTimeoutError::Timeout;
     /// - If there's no handler left in it, will return RecvTimeoutError::Disconnected.
-    pub fn select_timeout(&mut self, timeout: Duration) -> Result<SelectResult, RecvTimeoutError> {
+    pub fn select_timeout(&self, timeout: Duration) -> Result<SelectResult<'a>, RecvTimeoutError> {
         let deadline = Instant::now().add(timeout);
         match self._select_blocking(Some(deadline)) {
             Ok(res) => Ok(res),
@@ -309,58 +307,62 @@ impl<'a> Select<'a> {
     }
 
     #[inline(always)]
-    fn _select_blocking(&mut self, deadline: Option<Instant>) -> Result<SelectResult, bool> {
+    fn _select_blocking(&self, deadline: Option<Instant>) -> Result<SelectResult<'a>, bool> {
         // Initial non-blocking check, respecting SelectMode
-        if self.handlers.is_empty() {
-            return Err(true); // All handlers are disconnected or removed
-        }
-        let mut idx = self._try_select_begin();
-        if let Some(res) = self._try_select(idx, false) {
-            return Ok(res);
-        }
-        let mut backoff = Backoff::from(BackoffConfig::detect());
-        backoff.snooze();
-        // If try_select returned None, we check if all handlers are gone.
-        loop {
-            loop {
+        match self._try_select_begin() {
+            Ok(mut idx) => {
                 if let Some(res) = self._try_select(idx, false) {
                     return Ok(res);
                 }
-                if backoff.snooze() {
-                    break;
+                let mut backoff = Backoff::from(BackoffConfig::detect());
+                backoff.snooze();
+                // If try_select returned None, we check if all handlers are gone.
+                loop {
+                    loop {
+                        if let Some(res) = self._try_select(idx, false) {
+                            return Ok(res);
+                        }
+                        if backoff.snooze() {
+                            break;
+                        }
+                    }
+                    // init SelectWaker
+                    self.waker.init_blocking();
+                    // Register all handlers (handlers with `registered=true` may be skipped).
+                    {
+                        let handlers = self.handlers();
+                        for (i, handler) in handlers.iter_mut().enumerate() {
+                            handler.reg_waker(i, &self.waker);
+                        }
+                    }
+                    // After registration, do another check, this time with final_check=true
+                    if let Some(res) = self._try_select(idx, true) {
+                        return Ok(res);
+                    }
+                    trace_log!("select: park");
+                    let mut state = WakerState::Init as u8;
+                    while state < WakerState::Woken as u8 {
+                        match check_timeout(deadline) {
+                            Ok(None) => {
+                                std::thread::park();
+                            }
+                            Ok(Some(dur)) => {
+                                std::thread::park_timeout(dur);
+                            }
+                            Err(_) => {
+                                return Err(false);
+                            }
+                        }
+                        state = self.waker.get_waker_state(SeqCst);
+                        trace_log!("select: unpark state={}", state);
+                    }
+                    // NOTE: there may be spurious wakeup, but since the SelectWaker is registered in
+                    // wake up, first check the one with hint
+                    idx = self.waker.get_hint();
+                    trace_log!("select: hint idx {}", idx);
                 }
             }
-            // init SelectWaker
-            self.waker.init_blocking();
-            // Register all handlers (handlers with `registered=true` may be skipped).
-            for (i, handler) in self.handlers.iter_mut().enumerate() {
-                handler.reg_waker(i, &self.waker);
-            }
-            // After registration, do another check, this time with final_check=true
-            if let Some(res) = self._try_select(idx, true) {
-                return Ok(res);
-            }
-            trace_log!("select: park");
-            let mut state = WakerState::Init as u8;
-            while state < WakerState::Woken as u8 {
-                match check_timeout(deadline) {
-                    Ok(None) => {
-                        std::thread::park();
-                    }
-                    Ok(Some(dur)) => {
-                        std::thread::park_timeout(dur);
-                    }
-                    Err(_) => {
-                        return Err(false);
-                    }
-                }
-                state = self.waker.get_waker_state(Ordering::SeqCst);
-                trace_log!("select: unpark state={}", state);
-            }
-            // NOTE: there may be spurious wakeup, but since the SelectWaker is registered in
-            // wake up, first check the one with hint
-            idx = self.waker.get_hint();
-            trace_log!("select: hint idx {}", idx);
+            Err(()) => return Err(true),
         }
     }
 }
@@ -368,8 +370,8 @@ impl<'a> Select<'a> {
 impl<'a> Drop for Select<'a> {
     #[inline(always)]
     fn drop(&mut self) {
-        for handler in &self.handlers {
-            handler.shared.cancel_waker(&self.waker);
+        for handler in self.handlers() {
+            unsafe { handler.shared.as_ref().cancel_waker(&self.waker) };
         }
     }
 }
@@ -380,26 +382,30 @@ impl<'a> std::fmt::Debug for Select<'a> {
     }
 }
 
-struct RecvHandle<'a> {
-    shared: &'a dyn ChannelSharedSelect,
+struct RecvHandle {
+    shared: NonNull<dyn ChannelSharedSelect>,
     // If multi is true, the registration is persistent until cancel
     registered: bool,
     // for validate against unsafe usage
     channel: *const u8,
 }
 
-impl<'a> RecvHandle<'a> {
+impl RecvHandle {
     #[inline(always)]
-    fn try_select(&self, final_check: bool) -> Result<SelectResult, ()> {
-        if let Some(token) = self.shared.try_select(final_check) {
-            return Ok(SelectResult { channel: self.channel, token });
+    fn try_select<'a>(&self, final_check: bool) -> Result<SelectResult<'a>, ()> {
+        if let Some(token) = unsafe { self.shared.as_ref().try_select(final_check) } {
+            return Ok(SelectResult {
+                channel: self.channel,
+                token,
+                _phan: PhantomData::default(),
+            });
         }
         Err(())
     }
 
     #[inline(always)]
     fn reg_waker(&mut self, index: usize, global_waker: &Arc<SelectWaker>) {
-        if !self.registered & self.shared.reg_waker(index, global_waker) {
+        if !self.registered & unsafe { self.shared.as_ref().reg_waker(index, global_waker) } {
             trace_log!("select: reg waker");
             self.registered = true;
         }
@@ -414,19 +420,20 @@ impl<'a> RecvHandle<'a> {
 /// the close event) would be lost.
 ///
 /// See the example of select interface.
-pub struct SelectResult {
+pub struct SelectResult<'a> {
     // for validation
     pub(crate) channel: *const u8,
     token: Token,
+    _phan: PhantomData<&'a ()>,
 }
 
-impl fmt::Debug for SelectResult {
+impl<'a> fmt::Debug for SelectResult<'a> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "SelectResult(from {:p})", self.channel)
     }
 }
 
-impl Drop for SelectResult {
+impl<'a> Drop for SelectResult<'a> {
     #[inline]
     fn drop(&mut self) {
         if !thread::panicking() {
@@ -435,7 +442,7 @@ impl Drop for SelectResult {
     }
 }
 
-impl SelectResult {
+impl<'a> SelectResult<'a> {
     /// Take the token without running the drop check.
     #[inline(always)]
     pub(crate) fn into_token(self) -> Token {
@@ -446,15 +453,36 @@ impl SelectResult {
 
     /// Check if the result is for specified receiver
     #[inline]
-    pub fn is_from<R: ReceiverType>(&self, rx: &R) -> bool {
-        self.channel == rx as *const R as *const u8
+    pub fn is_from<F: Flavor>(&'a self, rx: &SelectEndpoint<'_, '_, F>) -> bool {
+        self.channel == rx._shared.as_ptr() as *const u8
     }
 }
 
-impl<R: ReceiverType> PartialEq<R> for SelectResult {
+impl<'a, F: Flavor> PartialEq<SelectEndpoint<'_, '_, F>> for SelectResult<'a> {
     /// Short cut for [SelectResult::is_from()]
     #[inline]
-    fn eq(&self, other: &R) -> bool {
-        self.is_from(other)
+    fn eq(&self, other: &SelectEndpoint<'_, '_, F>) -> bool {
+        self.is_from::<F>(other)
+    }
+}
+
+pub struct SelectEndpoint<'a, 'b, F: Flavor> {
+    pub(crate) _shared: NonNull<ChannelShared<F>>,
+    _phan: PhantomData<fn(&'a (), &'b ())>,
+}
+
+impl<'a, 'b, F: Flavor> SelectEndpoint<'a, 'b, F> {
+    /// This method use with [select](crate::select::Select), guarantee non-blocking
+    ///
+    /// # Panics
+    ///
+    /// Panics if SelectResult from other receiver is passed.
+    #[inline(always)]
+    pub fn read_select(&self, result: SelectResult<'_>) -> Result<F::Item, RecvError> {
+        assert_eq!(
+            self as *const Self as *const u8, result.channel,
+            "invalid use select with another channel"
+        );
+        unsafe { self._shared.as_ref().read_with_token(result.into_token()) }
     }
 }
