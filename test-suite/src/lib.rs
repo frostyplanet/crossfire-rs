@@ -20,6 +20,11 @@ mod test_waitgroup;
 #[cfg(all(feature = "time", not(feature = "smol")))]
 mod test_type_switch;
 
+#[allow(unused)]
+mod compile_fail_channel;
+#[allow(unused)]
+mod compile_fail_queue;
+
 use captains_log::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

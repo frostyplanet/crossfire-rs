@@ -65,7 +65,7 @@ fn test_basic_bounded_empty_full_drop_tx<
 
 #[logfn]
 #[rstest]
-fn test_basic_compile_bounded_empty_full() {
+fn test_basic_bounded_empty_full() {
     let (tx, rx) = mpmc::bounded_async_blocking(1);
     assert!(tx.is_empty());
     assert!(rx.is_empty());
