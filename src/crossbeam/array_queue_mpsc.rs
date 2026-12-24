@@ -289,7 +289,6 @@ impl<T> ArrayQueueMpsc<T> {
     pub fn read(&self, token: Token) -> T {
         let slot: &Slot<T> = unsafe { &*token.pos.cast::<Slot<T>>() };
         let msg = unsafe { slot.value.get().read().assume_init() };
-        // Do not update stamp
         self.recv.store(token.stamp as u64, Ordering::SeqCst);
         msg
     }

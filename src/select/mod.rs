@@ -23,6 +23,5 @@ pub use multiplex_dyn::MultiplexDyn;
 #[repr(u8)]
 pub enum SelectMode {
     RR,
-    Rand,
     Bias,
 }
