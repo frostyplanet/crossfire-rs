@@ -41,7 +41,7 @@ impl Default for Token {
 }
 
 #[allow(private_bounds)]
-pub(crate) trait ChannelSharedSelect: Send {
+pub(crate) trait ChannelSharedSelect {
     /// If final_check is true, should check channel closing, should use SeqCst ordering
     fn try_select(&self, final_check: bool) -> Option<Token>;
 
@@ -213,7 +213,7 @@ macro_rules! flavor_select_dispatch {
 pub(super) use flavor_select_dispatch;
 
 /// Flavor Inherits `FlavorImpl`, additionally define the combination of waker registers types
-pub trait Flavor: Send + 'static + FlavorImpl {
+pub trait Flavor: 'static + FlavorImpl {
     type Send: RegistrySend;
     type Recv: RegistryRecv;
 }
@@ -240,7 +240,7 @@ pub struct FlavorWrap<F, S, R> {
 }
 
 /// break evaluation overflow of F
-unsafe impl<F, S, R> Send for FlavorWrap<F, S, R> {}
+unsafe impl<F: Send, S, R> Send for FlavorWrap<F, S, R> {}
 
 impl<F, S, R> FlavorWrap<F, S, R>
 where

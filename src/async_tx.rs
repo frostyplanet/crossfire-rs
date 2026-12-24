@@ -72,7 +72,7 @@ impl<F: Flavor> fmt::Display for AsyncTx<F> {
     }
 }
 
-unsafe impl<F: Flavor> Send for AsyncTx<F> {}
+unsafe impl<F: Flavor> Send for AsyncTx<F> where F::Item: Send {}
 
 impl<F: Flavor> Drop for AsyncTx<F> {
     #[inline(always)]
@@ -196,17 +196,23 @@ impl<F: Flavor> AsyncTx<F> {
     ///
     /// The behavior is atomic: the message is either sent successfully or returned with error.
     ///
-    /// Returns `Ok(())` when successful.
+    /// # Return Value
     ///
-    /// Returns Err([SendTimeoutError::Timeout]) if the operation timed out. The error contains the message that failed to be sent.
+    /// * Returns `Ok(())` when successful.
+    /// * Returns Err([SendTimeoutError::Timeout]) if the operation timed out. The error contains the message that failed to be sent.
+    /// * Returns Err([SendTimeoutError::Disconnected]) if the receiver has been dropped. The error contains the message that failed to be sent.
     ///
-    /// Returns Err([SendTimeoutError::Disconnected]) if the receiver has been dropped. The error contains the message that failed to be sent.
-    ///
-    /// # Argument:
+    /// # Argument
     ///
     /// * `fut`: The sleep function. It's possible to wrap this function with cancelable handle,
     ///   you can control when to stop polling. the return value of `fut` is ignore.
     ///   We add generic `R` just in order to support smol::Timer.
+    ///
+    /// # Safety
+    ///
+    /// SendTimeoutFuture has relaxed Send requirement for `FR`,
+    /// in order to fit AsyncTxTrait trait for Thread-Per-Core Runtimes (due to timer is !Send).
+    /// But don't move it between threads when `FR` is `!Send`.
     ///
     /// # Example:
     ///
@@ -340,7 +346,7 @@ impl<F: Flavor> Drop for SendFuture<'_, F> {
 
 impl<F: Flavor> Future for SendFuture<'_, F>
 where
-    F::Item: Unpin,
+    F::Item: Unpin + 'static,
 {
     type Output = Result<(), SendError<F::Item>>;
 
@@ -368,6 +374,12 @@ where
 }
 
 /// A fixed-sized future object constructed by [AsyncTx::send_timeout()]
+///
+/// # Safety
+///
+/// SendTimeoutFuture has relaxed Send requirement for `FR`,
+/// in order to fit AsyncTxTrait trait for Thread-Per-Core Runtimes (due to timer is !Send),
+/// but don't move it between threads when `FR` is `!Send`
 #[must_use]
 pub struct SendTimeoutFuture<'a, F, FR, R>
 where
@@ -415,7 +427,7 @@ impl<F, FR, R> Future for SendTimeoutFuture<'_, F, FR, R>
 where
     F: Flavor,
     FR: Future<Output = R>,
-    F::Item: Send + 'static + Unpin,
+    F::Item: 'static + Unpin,
 {
     type Output = Result<(), SendTimeoutError<F::Item>>;
 
@@ -539,7 +551,10 @@ pub trait AsyncTxTrait<T>: fmt::Debug + fmt::Display {
         T: Send + 'static + Unpin;
 }
 
-impl<F: Flavor> AsyncTxTrait<F::Item> for AsyncTx<F> {
+impl<F: Flavor> AsyncTxTrait<F::Item> for AsyncTx<F>
+where
+    F::Item: Send,
+{
     #[inline(always)]
     fn try_send(&self, item: F::Item) -> Result<(), TrySendError<F::Item>> {
         AsyncTx::try_send(self, item)
@@ -621,7 +636,10 @@ impl<F: Flavor> AsyncTxTrait<F::Item> for AsyncTx<F> {
     }
 }
 
-impl<F: Flavor> AsyncTxTrait<F::Item> for &AsyncTx<F> {
+impl<F: Flavor> AsyncTxTrait<F::Item> for &AsyncTx<F>
+where
+    F::Item: Send,
+{
     #[inline(always)]
     fn try_send(&self, item: F::Item) -> Result<(), TrySendError<F::Item>> {
         AsyncTx::try_send(self, item)
@@ -802,7 +820,10 @@ impl<F: Flavor> From<MTx<F>> for MAsyncTx<F> {
     }
 }
 
-impl<F: Flavor + FlavorMP> AsyncTxTrait<F::Item> for MAsyncTx<F> {
+impl<F: Flavor + FlavorMP> AsyncTxTrait<F::Item> for MAsyncTx<F>
+where
+    F::Item: Send,
+{
     #[inline(always)]
     fn try_send(&self, item: F::Item) -> Result<(), TrySendError<F::Item>> {
         self.0.try_send(item)
@@ -884,7 +905,10 @@ impl<F: Flavor + FlavorMP> AsyncTxTrait<F::Item> for MAsyncTx<F> {
     }
 }
 
-impl<F: Flavor + FlavorMP> AsyncTxTrait<F::Item> for &MAsyncTx<F> {
+impl<F: Flavor + FlavorMP> AsyncTxTrait<F::Item> for &MAsyncTx<F>
+where
+    F::Item: Send,
+{
     #[inline(always)]
     fn try_send(&self, item: F::Item) -> Result<(), TrySendError<F::Item>> {
         self.0.try_send(item)

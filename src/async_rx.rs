@@ -61,7 +61,7 @@ pub struct AsyncRx<F: Flavor> {
     _phan: PhantomData<Cell<()>>,
 }
 
-unsafe impl<F: Flavor> Send for AsyncRx<F> {}
+unsafe impl<F: Flavor> Send for AsyncRx<F> where F::Item: Send {}
 
 impl<F: Flavor> fmt::Debug for AsyncRx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -169,16 +169,22 @@ impl<F: Flavor> AsyncRx<F> {
     ///
     /// The behavior is atomic: the message is either received successfully or the operation is canceled due to a timeout.
     ///
-    /// Returns `Ok(T)` when successful.
+    /// # Return Value
     ///
-    /// Returns Err([RecvTimeoutError::Timeout]) when a message could not be received because the channel is empty and the operation timed out.
+    /// * Returns `Ok(T)` when successful.
+    /// * Returns Err([RecvTimeoutError::Timeout]) when a message could not be received because the channel is empty and the operation timed out.
+    /// * Returns Err([RecvTimeoutError::Disconnected]) if the sender has been dropped and the channel is empty.
     ///
-    /// Returns Err([RecvTimeoutError::Disconnected]) if the sender has been dropped and the channel is empty.
-    ///
-    /// # Argument:
+    /// # Argument
     ///
     /// * `sleep`: The sleep function.
     ///   The return value of `sleep` is ignore. We add generic `R` just in order to support smol::Timer
+    ///
+    /// # Safety
+    ///
+    /// RecvTimeoutFuture has relaxed Send requirement for `FR`,
+    /// in order to fit AsyncRxTrait trait for Thread-Per-Core Runtimes (due to timer is !Send).
+    /// Don't move it between threads when `FR` is `!Send`
     ///
     /// # Example:
     ///
@@ -325,7 +331,7 @@ pub struct RecvFuture<'a, F: Flavor> {
     waker: Option<<F::Recv as Registry>::Waker>,
 }
 
-unsafe impl<F: Flavor> Send for RecvFuture<'_, F> {}
+unsafe impl<F: Flavor> Send for RecvFuture<'_, F> where F::Item: Send {}
 
 impl<F: Flavor> Drop for RecvFuture<'_, F> {
     #[inline]
@@ -360,6 +366,12 @@ impl<F: Flavor> Future for RecvFuture<'_, F> {
 }
 
 /// A fixed-sized future object constructed by [AsyncRx::recv_timeout()]
+///
+/// # Safety
+///
+/// RecvTimeoutFuture has relaxed Send requirement for `FR`,
+/// in order to fit AsyncRxTrait trait for Thread-Per-Core Runtimes (due to timer is !Send).
+/// Don't move it between threads when `FR` is `!Send`
 #[must_use]
 pub struct RecvTimeoutFuture<'a, F, FR, R>
 where
@@ -371,9 +383,9 @@ where
     sleep: FR,
 }
 
-unsafe impl<F, FR, R> Send for RecvTimeoutFuture<'_, F, FR, R>
+unsafe impl<F: Flavor, FR, R> Send for RecvTimeoutFuture<'_, F, FR, R>
 where
-    F: Flavor,
+    F::Item: Send,
     FR: Future<Output = R>,
 {
 }
@@ -452,7 +464,7 @@ pub trait AsyncRxTrait<T>: fmt::Debug + fmt::Display {
     ///
     /// Returns Err([RecvTimeoutError::Disconnected]) if the sender has been dropped and the channel is empty.
     ///
-    /// # Argument:
+    /// # Argument
     ///
     /// * `fut`: The sleep function. It's possible to wrap this function with cancelable handle,
     ///   you can control when to stop polling. the return value of `fut` is ignore.
@@ -496,7 +508,10 @@ pub trait AsyncRxTrait<T>: fmt::Debug + fmt::Display {
     fn get_wakers_count(&self) -> (usize, usize);
 }
 
-impl<F: Flavor> AsyncRxTrait<F::Item> for AsyncRx<F> {
+impl<F: Flavor> AsyncRxTrait<F::Item> for AsyncRx<F>
+where
+    F::Item: Send,
+{
     #[inline(always)]
     fn recv(&self) -> impl Future<Output = Result<F::Item, RecvError>> + Send {
         AsyncRx::recv(self)
@@ -571,7 +586,10 @@ impl<F: Flavor> AsyncRxTrait<F::Item> for AsyncRx<F> {
     }
 }
 
-impl<F: Flavor> AsyncRxTrait<F::Item> for &AsyncRx<F> {
+impl<F: Flavor> AsyncRxTrait<F::Item> for &AsyncRx<F>
+where
+    F::Item: Send,
+{
     #[inline(always)]
     fn recv(&self) -> impl Future<Output = Result<F::Item, RecvError>> + Send {
         AsyncRx::recv(self)
@@ -730,7 +748,10 @@ impl<F: Flavor> From<MRx<F>> for MAsyncRx<F> {
     }
 }
 
-impl<F: Flavor + FlavorMC> AsyncRxTrait<F::Item> for MAsyncRx<F> {
+impl<F: Flavor + FlavorMC> AsyncRxTrait<F::Item> for MAsyncRx<F>
+where
+    F::Item: Send,
+{
     #[inline(always)]
     fn try_recv(&self) -> Result<F::Item, TryRecvError> {
         self.0.try_recv()
@@ -813,7 +834,10 @@ impl<F: Flavor> Deref for AsyncRx<F> {
     }
 }
 
-impl<F: Flavor + FlavorMC> AsyncRxTrait<F::Item> for &MAsyncRx<F> {
+impl<F: Flavor + FlavorMC> AsyncRxTrait<F::Item> for &MAsyncRx<F>
+where
+    F::Item: Send,
+{
     #[inline(always)]
     fn try_recv(&self) -> Result<F::Item, TryRecvError> {
         self.0.try_recv()

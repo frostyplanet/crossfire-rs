@@ -48,7 +48,7 @@ pub struct Rx<F: Flavor> {
     _phan: PhantomData<Cell<()>>,
 }
 
-unsafe impl<F: Flavor> Send for Rx<F> {}
+unsafe impl<F: Flavor> Send for Rx<F> where F::Item: Send {}
 
 impl<F: Flavor> fmt::Debug for Rx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {

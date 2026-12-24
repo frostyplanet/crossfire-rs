@@ -50,7 +50,12 @@ pub struct Tx<F: Flavor> {
     _phan: PhantomData<Cell<()>>,
 }
 
-unsafe impl<F: Flavor> Send for Tx<F> {}
+unsafe impl<F> Send for Tx<F>
+where
+    F: Flavor,
+    F::Item: Send,
+{
+}
 
 impl<F: Flavor> fmt::Debug for Tx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {

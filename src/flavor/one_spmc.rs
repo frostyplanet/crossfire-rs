@@ -31,8 +31,8 @@ pub struct OneSp<T, const MC: bool> {
     slots: [Slot<T>; 2],
 }
 
-unsafe impl<T, const MC: bool> Sync for OneSp<T, MC> {}
-unsafe impl<T, const MC: bool> Send for OneSp<T, MC> {}
+unsafe impl<T: Send, const MC: bool> Sync for OneSp<T, MC> {}
+unsafe impl<T: Send, const MC: bool> Send for OneSp<T, MC> {}
 
 impl<T, const MC: bool> OneSp<T, MC> {
     #[inline]
