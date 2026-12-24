@@ -56,6 +56,15 @@ test: init
 	@${RUN_TEST_CASE}; FEATURE_FLAG="-F tokio,time"; _run_test_case
 	@echo "Done"
 
+# usage:
+#  make test
+#  make test test_async
+.PHONY: test_compile_fail
+test_compile_fail: init
+	@echo "Run doc test"
+	cargo test --doc
+	cd test-suites; cargo test --doc -- --nocapture
+
 # test with ringfile for deadlog
 .PHONY: test_log
 test_log: init
