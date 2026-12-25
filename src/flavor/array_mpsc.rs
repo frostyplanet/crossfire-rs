@@ -20,7 +20,7 @@ impl<T> ArrayMpsc<T> {
     }
 }
 
-impl<T> Queue for ArrayMpsc<T> {
+impl<T: 'static> Queue for ArrayMpsc<T> {
     type Item = T;
 
     #[inline(always)]
@@ -59,7 +59,7 @@ impl<T> Queue for ArrayMpsc<T> {
     }
 }
 
-impl<T> FlavorImpl for ArrayMpsc<T> {
+impl<T: 'static> FlavorImpl for ArrayMpsc<T> {
     const IS_BOUNDED: bool = true;
 
     #[inline(always)]
@@ -113,7 +113,7 @@ impl<T> FlavorImpl for ArrayMpsc<T> {
     }
 }
 
-impl<T> FlavorSelect for ArrayMpsc<T> {
+impl<T: 'static> FlavorSelect for ArrayMpsc<T> {
     #[inline]
     fn try_select(&self, final_check: bool) -> Option<Token> {
         self.0.start_read(final_check)

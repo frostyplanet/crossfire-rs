@@ -81,19 +81,19 @@ macro_rules! wrap_compat {
         }
     };
 }
-impl<T> Queue for CompatFlavor<T> {
+impl<T: 'static> Queue for CompatFlavor<T> {
     type Item = T;
     queue_dispatch!(wrap_compat);
 }
 
-impl<T> FlavorImpl for CompatFlavor<T> {
+impl<T: 'static> FlavorImpl for CompatFlavor<T> {
     /// IS_BOUNDED does not have meaning here
     const IS_BOUNDED: bool = true;
 
     flavor_dispatch!(wrap_compat);
 }
 
-impl<T> FlavorSelect for CompatFlavor<T> {
+impl<T: 'static> FlavorSelect for CompatFlavor<T> {
     flavor_select_dispatch!(wrap_compat);
 }
 

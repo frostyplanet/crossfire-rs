@@ -238,7 +238,7 @@ impl<T> OneSpmc<T> {
     }
 }
 
-impl<T> Queue for OneSpmc<T> {
+impl<T: 'static> Queue for OneSpmc<T> {
     type Item = T;
 
     #[inline(always)]
@@ -282,7 +282,7 @@ impl<T> Queue for OneSpmc<T> {
 }
 */
 
-impl<T> Queue for OneSpsc<T> {
+impl<T: 'static> Queue for OneSpsc<T> {
     type Item = T;
 
     #[inline(always)]
@@ -325,7 +325,7 @@ impl<T> Queue for OneSpsc<T> {
     }
 }
 
-impl<T> FlavorImpl for OneSpsc<T> {
+impl<T: 'static> FlavorImpl for OneSpsc<T> {
     const IS_BOUNDED: bool = true;
 
     #[inline(always)]
@@ -370,7 +370,7 @@ impl<T> FlavorNew for OneSpsc<T> {
     }
 }
 
-impl<T> FlavorSelect for OneSpsc<T> {
+impl<T: 'static> FlavorSelect for OneSpsc<T> {
     #[inline]
     fn try_select(&self, final_check: bool) -> Option<Token> {
         if let Some(tail) =

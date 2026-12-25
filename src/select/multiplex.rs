@@ -83,7 +83,7 @@ pub struct Multiplex<F: Flavor> {
     count: Cell<u32>,
 }
 
-unsafe impl<F: Flavor> Send for Multiplex<F> {}
+unsafe impl<F: Flavor> Send for Multiplex<F> where F::Item: Send {}
 
 struct MultiplexHandle<F: Flavor> {
     shared: Arc<ChannelShared<Mux<F>>>,

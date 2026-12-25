@@ -14,7 +14,7 @@ impl<T> List<T> {
     }
 }
 
-impl<T> Queue for List<T> {
+impl<T: 'static> Queue for List<T> {
     type Item = T;
 
     #[inline(always)]
@@ -49,7 +49,7 @@ impl<T> Queue for List<T> {
     }
 }
 
-impl<T> FlavorImpl for List<T> {
+impl<T: 'static> FlavorImpl for List<T> {
     const IS_BOUNDED: bool = false;
 
     #[inline(always)]
@@ -76,7 +76,7 @@ impl<T> FlavorNew for List<T> {
     }
 }
 
-impl<T> FlavorSelect for List<T> {
+impl<T: 'static> FlavorSelect for List<T> {
     #[inline]
     fn try_select(&self, final_check: bool) -> Option<Token> {
         if final_check && self.0.is_empty() {

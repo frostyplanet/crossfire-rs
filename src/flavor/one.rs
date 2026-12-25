@@ -26,7 +26,7 @@ pub struct One<T> {
 unsafe impl<T: Send> Sync for One<T> {}
 unsafe impl<T: Send> Send for One<T> {}
 
-impl<T> Queue for One<T> {
+impl<T: 'static> Queue for One<T> {
     type Item = T;
 
     #[inline(always)]
@@ -214,7 +214,7 @@ impl<T> Drop for One<T> {
     }
 }
 
-impl<T> FlavorImpl for One<T> {
+impl<T: 'static> FlavorImpl for One<T> {
     const IS_BOUNDED: bool = true;
 
     #[inline(always)]
@@ -260,7 +260,7 @@ impl<T> FlavorNew for One<T> {
     }
 }
 
-impl<T> FlavorSelect for One<T> {
+impl<T: 'static> FlavorSelect for One<T> {
     #[inline]
     fn try_select(&self, final_check: bool) -> Option<Token> {
         if let Some((index, head)) =

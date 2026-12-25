@@ -55,7 +55,7 @@ pub(crate) trait ChannelSharedSelect {
 // The queue trait should be public because AsyncStream, AsyncRx ... all use it's associate type `Item`
 /// Trait for lockless queue, it's safe to use if you don't want the channel mechanisms
 pub trait Queue {
-    type Item;
+    type Item: 'static;
 
     fn pop(&self) -> Option<Self::Item>;
 

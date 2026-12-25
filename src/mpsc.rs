@@ -85,17 +85,17 @@ macro_rules! wrap_array {
     };
 }
 
-impl<T> Queue for Array<T> {
+impl<T: 'static> Queue for Array<T> {
     type Item = T;
     queue_dispatch!(wrap_array);
 }
 
-impl<T> FlavorImpl for Array<T> {
+impl<T: 'static> FlavorImpl for Array<T> {
     const IS_BOUNDED: bool = true;
     flavor_dispatch!(wrap_array);
 }
 
-impl<T> FlavorSelect for Array<T> {
+impl<T: 'static> FlavorSelect for Array<T> {
     flavor_select_dispatch!(wrap_array);
 }
 

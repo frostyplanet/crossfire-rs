@@ -15,8 +15,8 @@ impl<T> Drop for ArcCell<T> {
     }
 }
 
-unsafe impl<T> Send for ArcCell<T> {}
-unsafe impl<T> Sync for ArcCell<T> {}
+unsafe impl<T: Send> Send for ArcCell<T> {}
+unsafe impl<T: Send> Sync for ArcCell<T> {}
 
 impl<T> ArcCell<T> {
     #[inline(always)]
@@ -71,8 +71,8 @@ pub struct WeakCell<T> {
     ptr: AtomicPtr<T>,
 }
 
-unsafe impl<T> Send for WeakCell<T> {}
-unsafe impl<T> Sync for WeakCell<T> {}
+unsafe impl<T: Send> Send for WeakCell<T> {}
+unsafe impl<T: Send> Sync for WeakCell<T> {}
 
 impl<T> Drop for WeakCell<T> {
     #[inline]
