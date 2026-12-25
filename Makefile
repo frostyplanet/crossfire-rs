@@ -63,7 +63,7 @@ test: init
 test_compile_fail: init
 	@echo "Run doc test"
 	cargo test --doc
-	cd test-suites; cargo test --doc -- --nocapture
+	cd test-suite; cargo test --doc -- --nocapture
 
 # test with ringfile for deadlog
 .PHONY: test_log
