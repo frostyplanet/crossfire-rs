@@ -61,13 +61,18 @@ const WAKER_SET_FLAG: u8 = 0x2;
 const CLOSE_FLAG: u8 = 0x4;
 const EXIST_FLAG: u8 = 0x8;
 
-struct OneShotInner<T> {
+/// The pointer type of oneshot channel
+///
+/// # Safety
+///
+/// Ony use this type for conversion of [TxOneshot]/[RxOneshot] between raw pointer
+pub struct OneShotShared<T> {
     state: AtomicU8,
     value: UnsafeCell<Option<T>>,
     o_waker: UnsafeCell<Option<ThinWaker>>,
 }
 
-impl<T> OneShotInner<T> {
+impl<T> OneShotShared<T> {
     #[inline]
     fn new() -> Box<Self> {
         Box::new(Self {
@@ -232,7 +237,30 @@ impl<T> OneShotInner<T> {
 }
 
 /// Sender for oneshot channel
-pub struct TxOneshot<T>(NonNull<OneShotInner<T>>);
+pub struct TxOneshot<T>(NonNull<OneShotShared<T>>);
+
+impl<T> pointers::Pointer for TxOneshot<T> {
+    type Target = OneShotShared<T>;
+
+    fn as_ref(&self) -> &Self::Target {
+        unsafe { &*self.0.as_ptr() }
+    }
+
+    /// # Safety
+    ///
+    /// `p` must be pointer acquire from Self::into_raw()
+    #[inline(always)]
+    unsafe fn from_raw(p: *const Self::Target) -> Self {
+        Self(NonNull::new_unchecked(p as *mut Self::Target))
+    }
+
+    #[inline(always)]
+    fn into_raw(self) -> *const Self::Target {
+        let p = self.0.as_ptr() as *const Self::Target;
+        std::mem::forget(self);
+        p
+    }
+}
 
 unsafe impl<T: Send> Send for TxOneshot<T> {}
 unsafe impl<T: Send> Sync for TxOneshot<T> {}
@@ -242,7 +270,7 @@ impl<T> TxOneshot<T> {
     #[inline]
     pub fn send(self, item: T) {
         unsafe { self.0.as_ref() }.value_mut().replace(item);
-        if OneShotInner::_notify_rx(self.0, true) {
+        if OneShotShared::_notify_rx(self.0, true) {
             // drop inner
             let _ = unsafe { Box::from_raw(self.0.as_ptr()) };
         }
@@ -263,7 +291,7 @@ impl<T> TxOneshot<T> {
 impl<T> Drop for TxOneshot<T> {
     #[inline]
     fn drop(&mut self) {
-        if OneShotInner::_notify_rx(self.0, false) {
+        if OneShotShared::_notify_rx(self.0, false) {
             // drop inner
             let _ = unsafe { Box::from_raw(self.0.as_ptr()) };
         }
@@ -272,7 +300,9 @@ impl<T> Drop for TxOneshot<T> {
 
 /// Receiver for oneshot channel
 #[must_use]
-pub struct RxOneshot<T>(Option<NonNull<OneShotInner<T>>>);
+pub struct RxOneshot<T>(Option<NonNull<OneShotShared<T>>>);
+
+// Safety: we don't impl Pointer for RxOneshot because its pointer is in Option
 
 unsafe impl<T: Send> Send for RxOneshot<T> {}
 
@@ -344,7 +374,7 @@ impl<T> RxOneshot<T> {
             let p = *p;
             if let Ok(state) = unsafe { p.as_ref() }._try_recv(Acquire) {
                 self.0 = None;
-                if let Some(item) = OneShotInner::_consume_value(p, state) {
+                if let Some(item) = OneShotShared::_consume_value(p, state) {
                     return Ok(item);
                 } else {
                     return Err(TryRecvError::Disconnected);
@@ -364,7 +394,7 @@ impl<T> RxOneshot<T> {
 
     #[inline]
     fn poll(&mut self, ctx: &mut Context<'_>) -> Poll<Result<T, ()>> {
-        let p: NonNull<OneShotInner<T>> = if let Some(p) = self.0.as_ref() {
+        let p: NonNull<OneShotShared<T>> = if let Some(p) = self.0.as_ref() {
             *p
         } else {
             // might poll after try_recv() finish
@@ -374,7 +404,7 @@ impl<T> RxOneshot<T> {
         macro_rules! process {
             ($state: expr) => {
                 self.0 = None;
-                if let Some(item) = OneShotInner::_consume_value(p, $state) {
+                if let Some(item) = OneShotShared::_consume_value(p, $state) {
                     return Poll::Ready(Ok(item));
                 } else {
                     return Poll::Ready(Err(()));
@@ -412,7 +442,7 @@ impl<T> RxOneshot<T> {
     /// Err(true) when timeout.
     #[inline(always)]
     pub(crate) fn _recv_blocking(self, deadline: Option<Instant>) -> Result<T, bool> {
-        let p: NonNull<OneShotInner<T>> = if let Some(p) = self.0.as_ref() {
+        let p: NonNull<OneShotShared<T>> = if let Some(p) = self.0.as_ref() {
             *p
         } else {
             // might recv() after try_recv() ok/disconnect
@@ -423,7 +453,7 @@ impl<T> RxOneshot<T> {
             ($state: expr) => {
                 let _ = inner;
                 std::mem::forget(self);
-                if let Some(item) = OneShotInner::_consume_value(p, $state) {
+                if let Some(item) = OneShotShared::_consume_value(p, $state) {
                     return Ok(item);
                 } else {
                     return Err(false);
@@ -597,7 +627,7 @@ where
 
 #[inline]
 pub fn oneshot<T>() -> (TxOneshot<T>, RxOneshot<T>) {
-    let p = unsafe { NonNull::new_unchecked(Box::into_raw(OneShotInner::new())) };
+    let p = unsafe { NonNull::new_unchecked(Box::into_raw(OneShotShared::new())) };
     let tx = TxOneshot(p);
     let rx = RxOneshot(Some(p));
     (tx, rx)
