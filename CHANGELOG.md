@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [3.1.25] - 2026-12-31
+
+### Fixed
+
+- Fix remaining soundness (missing condition for Send #77).
+
+- Add 'static for Queue::Item
+
 ## [3.1.24] - 2026-12-24
 
 ### Fixed
