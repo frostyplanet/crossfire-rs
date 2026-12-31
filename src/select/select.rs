@@ -176,6 +176,7 @@ impl Select {
         let rx: Rx<F> = rx.into();
         let shared_p = rx._shared;
         let shared = NonNull::from(rx.shared() as &dyn ChannelSharedSelect);
+        std::mem::forget(rx);
         self.handlers().push(RecvHandle {
             registered: false,
             shared,
@@ -190,8 +191,8 @@ impl Select {
 
     /// Remove a channel receiver from watch
     #[inline]
-    fn _remove<'a, F: Flavor>(&'a self, channel_shared: NonNull<ChannelShared<F>>) {
-        let channel_p = channel_shared.as_ptr() as *const u8;
+    fn _remove<'a, F: Flavor>(&'a self, channel_shared: *const ChannelShared<F>) {
+        let channel_p = channel_shared as *const u8;
         let handlers = self.handlers();
         if let Some(index) = handlers.iter().position(|h| h.channel == channel_p) {
             unsafe { handlers[index].shared.as_ref().cancel_waker(&self.waker) };
@@ -206,6 +207,8 @@ impl Select {
                     unsafe { handler.shared.as_ref().cancel_waker(&self.waker) };
                 }
             }
+        } else {
+            unreachable!();
         }
     }
 
@@ -533,7 +536,8 @@ impl<'a, F: Flavor> SelectEndpoint<'a, F> {
         // NOTE: It's ok the SelectResult is null, read_with_token will return RecvError.
         // Because select we cannot remove the channel from Select
         assert_eq!(
-            self as *const Self as *const u8, result.channel,
+            self._shared.as_ptr() as *const u8,
+            result.channel,
             "invalid use select with another channel"
         );
         let sel = unsafe { self.sel.as_ref() };
@@ -544,7 +548,7 @@ impl<'a, F: Flavor> SelectEndpoint<'a, F> {
     #[inline]
     pub fn into_rx(self) -> Rx<F> {
         let sel = unsafe { self.sel.as_ref() };
-        sel._remove(self._shared);
+        sel._remove(self._shared.as_ptr());
         let rx = Rx::new(self._shared);
         std::mem::forget(self);
         rx
@@ -562,7 +566,7 @@ impl<'a, F: Flavor> Drop for SelectEndpoint<'a, F> {
     fn drop(&mut self) {
         let shared = self._shared.as_ptr();
         let sel = unsafe { self.sel.as_ref() };
-        sel._remove(self._shared);
+        sel._remove(shared);
         ChannelShared::<F>::close_rx(shared);
     }
 }
