@@ -66,13 +66,13 @@ unsafe impl<F: Flavor> Send for AsyncRx<F> where F::Item: Send {}
 
 impl<F: Flavor> fmt::Debug for AsyncRx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "AsyncRx{:p}", self)
+        write!(f, "AsyncRx{:p}", self._shared.as_ptr())
     }
 }
 
 impl<F: Flavor> fmt::Display for AsyncRx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "AsyncRx{:p}", self)
+        write!(f, "AsyncRx{:p}", self._shared.as_ptr())
     }
 }
 
@@ -684,13 +684,13 @@ pub struct MAsyncRx<F: Flavor>(pub(crate) AsyncRx<F>);
 
 impl<F: Flavor> fmt::Debug for MAsyncRx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "MAsyncRx{:p}", self)
+        write!(f, "MAsyncRx{:p}", self.0._shared.as_ptr())
     }
 }
 
 impl<F: Flavor> fmt::Display for MAsyncRx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "MAsyncRx{:p}", self)
+        write!(f, "MAsyncRx{:p}", self.0._shared.as_ptr())
     }
 }
 

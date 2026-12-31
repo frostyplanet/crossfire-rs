@@ -63,13 +63,13 @@ pub struct AsyncTx<F: Flavor> {
 
 impl<F: Flavor> fmt::Debug for AsyncTx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "AsyncTx{:p}", self)
+        write!(f, "AsyncTx{:p}", self._shared.as_ptr())
     }
 }
 
 impl<F: Flavor> fmt::Display for AsyncTx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "AsyncTx{:p}", self)
+        write!(f, "AsyncTx{:p}", self._shared.as_ptr())
     }
 }
 
@@ -742,13 +742,13 @@ pub struct MAsyncTx<F: Flavor>(pub(crate) AsyncTx<F>);
 
 impl<F: Flavor> fmt::Debug for MAsyncTx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "MAsyncTx{:p}", self)
+        write!(f, "MAsyncTx{:p}", self.0._shared.as_ptr())
     }
 }
 
 impl<F: Flavor> fmt::Display for MAsyncTx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "MAsyncTx{:p}", self)
+        write!(f, "MAsyncTx{:p}", self.0._shared.as_ptr())
     }
 }
 

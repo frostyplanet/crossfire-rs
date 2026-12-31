@@ -60,13 +60,13 @@ where
 
 impl<F: Flavor> fmt::Debug for Tx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Tx{:p}", self)
+        write!(f, "Tx{:p}", self._shared.as_ptr())
     }
 }
 
 impl<F: Flavor> fmt::Display for Tx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Tx{:p}", self)
+        write!(f, "Tx{:p}", self._shared.as_ptr())
     }
 }
 
@@ -290,13 +290,13 @@ pub struct MTx<F: Flavor>(pub(crate) Tx<F>);
 
 impl<F: Flavor> fmt::Debug for MTx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "MTx{:p}", self)
+        write!(f, "MTx{:p}", self.0._shared.as_ptr())
     }
 }
 
 impl<F: Flavor> fmt::Display for MTx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "MTx{:p}", self)
+        write!(f, "MTx{:p}", self.0._shared.as_ptr())
     }
 }
 
