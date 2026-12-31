@@ -24,9 +24,14 @@
 //!   Dedicated optimization: Bounded SPSC +70%, MPSC +30%, one-size +20%.
 //!   Eliminate enum dispatch cost, async performance improved for another 33%. Checkout [compat] for migiration from v2.x.
 //!
-//! ## Test status
+//! * v3.1: [2026.2] Add [waitgroup].
 //!
-//! Refer to the [README](https://github.com/frostyplanet/crossfire-rs?tab=readme-ov-file#test-status) page for known issue on specified platform and runtime.
+//! * v3.2: [2027.1]
+//!   - Add [feature gate](#feature-flags) for non-core modules.
+//!   - Optimized Clone speed for senders and receivers.
+//!   - Allow all senders and receivers to convert between raw pointers via [pointer::Pointer](https://docs.rs/pointers/latest/pointers/trait.Pointer.html) trait.
+//!   - Refactored select API.
+//!   - Add [select::MultiplexDyn]
 //!
 //! ## Performance
 //!
@@ -34,7 +39,6 @@
 //! And thanks to a lighter notification mechanism, most cases in blocking context are even
 //! better than the original crossbeam-channel,
 //!
-//! benchmark data is posted on [wiki](https://github.com/frostyplanet/crossfire-rs/wiki/benchmark-v3.0.0-2026%E2%80%9001%E2%80%9018).
 //!
 //! Also, being a lockless channel, the algorithm relies on spinning and yielding. Spinning is good on
 //! multi-core systems, but not friendly to single-core systems (like virtual machines).
@@ -42,11 +46,22 @@
 //! Calling it within the initialization section of your code, will get a 2x performance boost on
 //! VPS.
 //!
+//! Detail benchmark data is posted on [wiki](https://github.com/frostyplanet/crossfire-rs/wiki/benchmark-v3.0.0-2026%E2%80%9001%E2%80%9018).
+//!
+//!<img src="https://github.com/frostyplanet/crossfire-rs/wiki/images/benchmark-3.0.0-2026-01-18/mpsc_size_100_sync.png" alt="mpsc bounded size 100 blocking context">
+//!
+//!<img src="https://github.com/frostyplanet/crossfire-rs/wiki/images/benchmark-3.0.0-2026-01-18/mpmc_size_100_sync.png" alt="mpmc bounded size 100 blocking context">
+//!
+//!<img src="https://github.com/frostyplanet/crossfire-rs/wiki/images/benchmark-3.0.0-2026-01-18/mpsc_size_100_tokio.png" alt="mpsc bounded size 100 async context">
+//!
+//!<img src="https://github.com/frostyplanet/crossfire-rs/wiki/images/benchmark-3.0.0-2026-01-18/mpmc_size_100_tokio.png" alt="mpmc bounded size 100 async context">
+//!
+//!
 //! The benchmark is written in the criterion framework. You can run the benchmark by:
 //!
 //! ``` shell
-//! make bench crossfire
-//! make bench crossfire_select
+//! make bench crossfire -- "-F tokio"
+//! make bench crossfire_select "-F tokio"
 //! ```
 //!
 //! ## APIs
@@ -61,15 +76,16 @@
 //! - [oneshot] has its special sender/receiver type because using `Tx` / `Rx` will be too heavy.
 //!
 //! - [select]:
-//!     - [Select<'a>](crate::select::Select): crossbeam-channel style type erased API,
+//!     - [Select<'a>](select::Select): crossbeam-channel style type erased API,
 //!       borrows receiver reference, and select with "token"
-//!     - [Multiplex](crate::select::Multiplex): Multiplex that owns multiple receiver (spsc/mpsc),
+//!     - [Multiplex](select::Multiplex): Multiplex that owns multiple receiver (spsc/mpsc),
 //!       select from the same type of channel flavors, for the same type of message.
-//!     - [MultiplexDyn](crate::select::MultiplexDyn): Multiplex that owns multiple,
+//!     - [MultiplexDyn](select::MultiplexDyn): Multiplex that owns multiple,
 //!       mixing different type of receivers (spsc/mpsc/mpmc, bounded/unbounded),
 //!       for the same type of message.
 //!
-//! - [waitgroup]: High performance WaitGroup which allows custom threshold
+//! - [waitgroup]: High performance WaitGroup which allows custom threshold. can also be used as a
+//!   smartpointer.
 //!
 //! ### Flavors
 //!
@@ -81,18 +97,19 @@
 //!   - The implementation for spsc & mpsc is simplified from mpmc version.
 //! - `One` (which derives from `ArrayQueue` algorithm, but have better performance in size=1
 //!   scenario, because it have two slots to allow reader and writer works concurrently)
-//! - `Null` (See the doc [crate::null]), for cancellation purpose channel, that only wakeup on
+//! - `Null` (See the doc [null]), for cancellation purpose channel, that only wakeup on
 //!   closing.
 //!
 //! **NOTE** :
-//! Although the name [Array](crate::mpmc::Array), [List](crate::mpmc::List) are the same between spsc/mpsc/mpmc module,
+//!
+//! Although the name [Array](mpmc::Array), [List](mpmc::List) are the same between spsc/mpsc/mpmc module,
 //! they are different type alias local to its parent module. We suggest distinguish by
 //! namespace when import for use.
 //!
 //! ### Channel builder function
 //!
 //! Aside from function `bounded_*`, `unbounded_*` which specify the sender / receiver type,
-//! each module has [build()](crate::mpmc::build()) and [new()](crate::mpmc::new()) function, which can apply to any channel flavors, and any async/blocking combinations.
+//! each module has [build()](mpmc::build()) and [new()](mpmc::new()) function, which can apply to any channel flavors, and any async/blocking combinations.
 //!
 //!
 //! ### Types
@@ -118,14 +135,20 @@
 //! <td><a href="struct.MAsyncRx.html">MAsyncRx</a></td></tr>
 //! </table>
 //!
-//! *Safety*: For the SP / SC version, [AsyncTx], [AsyncRx], [Tx], and [Rx] are not `Clone` and without `Sync`.
+//! **Safety**:
+//!
+//! For the SP / SC version, [AsyncTx], [AsyncRx], [Tx], and [Rx] are not `Clone` and without `Sync`.
 //! Although can be moved to other threads, but not allowed to use send/recv while in an Arc. (Refer to the compile_fail
 //! examples in the type document).
 //!
 //! The benefit of using the SP / SC API is completely lockless waker registration, in exchange for a performance boost.
 //!
-//! The sender/receiver can use the **`From`** trait to convert between blocking and async context
+//! The senders/receivers can use the **`From`** trait to convert between blocking and async context
 //! counterparts (refer to the [example](#example) below)
+//!
+//! All senders/receivers can convert from and to `*const ChannelShared<F>` via [pointers::Pointer](https://docs.rs/pointers/latest/pointers/trait.Pointer.html) trait, for these scenarios:
+//! - Type erasure
+//! - store (swap) channel endpoints with AtomicPtr.
 //!
 //! ### Error types
 //!
@@ -148,12 +171,12 @@
 //!
 //! * When the "tokio" or "async_std" feature is enabled, we also provide two additional functions:
 //!
-//! - [send_timeout()](crate::AsyncTx::send_timeout()), which will return the message that failed to be sent in
+//! - [send_timeout()](AsyncTx::send_timeout()), which will return the message that failed to be sent in
 //!   [SendTimeoutError]. We guarantee the result is atomic. Alternatively, you can use
-//!   [send_with_timer()](crate::AsyncTx::send_with_timer()).
+//!   [send_with_timer()](AsyncTx::send_with_timer()).
 //!
-//! - [recv_timeout()](crate::AsyncRx::recv_timeout()), we guarantee the result is atomic.
-//!   Alternatively, you can use [recv_with_timer()](crate::AsyncRx::recv_with_timer())
+//! - [recv_timeout()](AsyncRx::recv_timeout()), we guarantee the result is atomic.
+//!   Alternatively, you can use [recv_with_timer()](AsyncRx::recv_with_timer())
 //!
 //! * The waker footprint:
 //!
@@ -171,22 +194,27 @@
 //! [AsyncRx::recv_timeout()] is `Sized`. You don't need to put them in `Box`.
 //!
 //! If you like to use poll function directly for complex behavior, you can call
-//! [AsyncSink::poll_send()](crate::sink::AsyncSink::poll_send()) or [AsyncStream::poll_item()](crate::stream::AsyncStream::poll_item()) with Context.
-
+//! [AsyncSink::poll_send()](sink::AsyncSink::poll_send()) or [AsyncStream::poll_item()](stream::AsyncStream::poll_item()) with Context.
 //!
 //! ## Usage
 //!
 //! Cargo.toml:
 //! ```toml
 //! [dependencies]
-//! crossfire = "3.1"
+//! crossfire = "3.2"
 //! ```
 //!
 //! ### Feature flags
 //!
+//! * `oneshot` (default): Enable the oneshot module.
+//!
+//! * `select` (default): Enable the select module.
+//!
+//! * `waitgroup` (default): Enable the waitgroup module.
+//!
 //! * `compat`: Enable the [compat] model, which has the same API namespace struct as V2.x
 //!
-//! * `tokio`: Enable [send_timeout](crate::AsyncTx::send_timeout()), [recv_timeout](crate::AsyncRx::recv_timeout()) with tokio sleep function. (conflict
+//! * `tokio`: Enable [send_timeout](AsyncTx::send_timeout()), [recv_timeout](AsyncRx::recv_timeout()) with tokio sleep function. (conflict
 //!   with `async_std` feature)
 //!
 //! * `async_std`: Enable send_timeout, recv_timeout with async-std sleep function. (conflict
