@@ -279,9 +279,11 @@ mod waker_registry;
 pub mod mpmc;
 #[allow(private_bounds)]
 pub mod mpsc;
+#[cfg(feature = "oneshot")]
 pub mod oneshot;
 #[allow(private_bounds)]
 pub mod spsc;
+#[cfg(feature = "waitgroup")]
 pub mod waitgroup;
 
 mod blocking_tx;
@@ -306,6 +308,7 @@ pub mod stream;
 mod crossbeam;
 pub use crossbeam::err::*;
 #[allow(private_bounds)]
+#[cfg(feature = "select")]
 pub mod select;
 
 /// logging macro for development
