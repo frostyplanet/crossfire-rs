@@ -56,13 +56,13 @@ unsafe impl<F: Flavor> Send for Rx<F> where F::Item: Send {}
 
 impl<F: Flavor> fmt::Debug for Rx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Rx{:p}", self)
+        write!(f, "Rx{:p}", self.as_ptr())
     }
 }
 
 impl<F: Flavor> fmt::Display for Rx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Rx{:p}", self)
+        write!(f, "Rx{:p}", self.as_ptr())
     }
 }
 
@@ -262,13 +262,13 @@ pub struct MRx<F: Flavor>(pub(crate) Rx<F>);
 
 impl<F: Flavor> fmt::Debug for MRx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "MRx{:p}", self)
+        write!(f, "MRx{:p}", self.0._shared.as_ptr())
     }
 }
 
 impl<F: Flavor> fmt::Display for MRx<F> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "MRx{:p}", self)
+        write!(f, "MRx{:p}", self.0._shared.as_ptr())
     }
 }
 
