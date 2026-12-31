@@ -1,7 +1,7 @@
 use criterion::*;
 use crossfire::{
     mpsc::Array,
-    select::{Biased, Multiplex, Mux, Rand, Select, SelectMode, RR},
+    select::{Biased, Multiplex, MultiplexDyn, Mux, Rand, Select, SelectMode, RR},
     *,
 };
 use std::thread;
@@ -124,6 +124,30 @@ fn run_multiplex(total_msgs: usize) {
     }
 }
 
+fn run_multiplex_dyn(total_msgs: usize) {
+    let mut mp = MultiplexDyn::<usize>::new();
+    let mut senders: Vec<MTx<Array<usize>>> = Vec::with_capacity(NUM_CHANNELS);
+    for _ in 0..NUM_CHANNELS {
+        let (tx, rx) = mpsc::bounded_blocking(BOUND);
+        senders.push(tx);
+        mp.add(rx);
+    }
+    let handles = spawn_senders(senders, total_msgs);
+    let mut recv_counter = 0;
+    while recv_counter < total_msgs {
+        match mp.recv() {
+            Ok(_) => {
+                recv_counter += 1;
+            }
+            Err(RecvError) => break,
+        }
+    }
+    assert_eq!(total_msgs, recv_counter);
+    for h in handles {
+        h.join().unwrap();
+    }
+}
+
 fn bench_select(c: &mut Criterion) {
     init_logger();
     let mut group = c.benchmark_group("select");
@@ -149,5 +173,16 @@ fn bench_multiplex(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_select, bench_multiplex);
+fn bench_multiplex_dyn(c: &mut Criterion) {
+    init_logger();
+    let mut group = c.benchmark_group("multiplex");
+    group.significance_level(0.1).sample_size(50);
+    group.measurement_time(Duration::from_secs(20));
+    group.throughput(Throughput::Elements(ONE_MILLION as u64));
+
+    group.bench_function("multiplex_dyn", |b| b.iter(|| run_multiplex_dyn(ONE_MILLION)));
+    group.finish();
+}
+
+criterion_group!(benches, bench_select, bench_multiplex, bench_multiplex_dyn);
 criterion_main!(benches);
