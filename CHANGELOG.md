@@ -23,11 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - feature gate for `oneshot`, `select`, `waitgroup`
 
-- select: Use generic to impl RR/Rand/Bias instead of enum.
+- select: Select use generic to impl RR/Rand/Bias instead of enum.
 
 ### Fixed
 
-- select: Refactor select API to fix mpsc/spsc soundness issue (#77):
+- select: Refactor Select API to fix mpsc/spsc soundness issue (#77):
   - Wrap Rx with SelectEndpoint to forbid calling Rx::recv() while selecting on the same channel;
   - Add lifetime to SelectResult to prevent it drop after Select;
   - Add flag to forbid double calling select() without consuming SelectResult;
@@ -36,8 +36,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Impl `Pointer` trait for all endpoints (except oneshot::RxOneShot), `AsRef` is replaced with `Pointer::as_ref`.
-
-- WaitGroupGuard impl CloneablePointer
 
 - select: Add MultiplexDyn, impl FlavorSelect for all Flavor.
 

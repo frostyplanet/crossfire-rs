@@ -30,7 +30,7 @@
 //!   - Add [feature gate](#feature-flags) for non-core modules.
 //!   - Optimized Clone speed for senders and receivers.
 //!   - Allow all senders and receivers to convert between raw pointers via [pointer::Pointer](https://docs.rs/pointers/latest/pointers/trait.Pointer.html) trait.
-//!   - Refactored select API.
+//!   - Refactored [Select](select::Select) API.
 //!   - Add [select::MultiplexDyn]
 //!
 //! ## Performance
